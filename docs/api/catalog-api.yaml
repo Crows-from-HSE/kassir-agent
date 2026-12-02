@@ -1,0 +1,1524 @@
+openapi: 3.0.3
+info:
+  title: kassir-agent — Catalog API (для агента)
+  version: 0.1.0
+  description: |
+    API каталога продавца: товары и услуги, проверка наличия, свободное время, расчёт стоимости,
+    резерв на время оплаты, бронирование и условия отмены.
+    Через него агент узнаёт, что продавец может продать прямо сейчас и за сколько.
+
+    ## Кто вызывает
+    - **Агент (языковая модель)** — операции с пометкой «Инструмент агента».
+      Из них генерируются инструменты модели: `operationId` — имя инструмента, `description` — описание для модели,
+      параметры и тело запроса — аргументы. Поэтому описания написаны так, чтобы их понимала модель.
+    - **Бэкенд** — резервы, бронирования и отмена. Модели эти операции недоступны:
+      бэкенд вызывает их сам, после подтверждения гостя и успешной оплаты.
+
+    У каждой операции есть расширение `x-agent-tool`: `true` — инструмент модели, `false` — только бэкенд.
+
+    ## Откуда данные
+    На хакатоне Catalog API реализует наш бэкенд: каталог, цены, расписание и вместимость — из конфига продавца
+    `merchants/<id>.yaml`, занятость — из наших бронирований.
+
+    Продавец со своей учётной системой (PMS отеля, касса ресторана, складская программа) может реализовать этот же
+    контракт у себя и указать адрес в конфиге. Агент будет работать с его живыми остатками без изменений в коде.
+
+    ## Как агент продаёт
+    1. `searchProducts` — найти подходящие позиции по запросу гостя.
+    2. `getProduct` — подробности: варианты, ограничения, условия отмены, допродажи.
+    3. `getSlots` или `checkAvailability` — есть ли на нужное время и в нужном количестве. Если нет — предложить альтернативы из ответа.
+    4. `createQuote` — точная стоимость. Суммы в карточке подтверждения берутся только из расчёта, не из ответа модели.
+    5. Гость подтвердил — бэкенд ставит резерв `createHold`, чтобы место не ушло, пока гость платит.
+    6. Оплата прошла — бэкенд превращает резерв в бронь `createBooking`.
+    7. Отмена — агент показывает условия из `getCancellationTerms`, гость подтверждает,
+       бэкенд вызывает `cancelBooking` и делает возврат через MCP ЮKassa.
+
+    ## Типы наличия
+    | `availability_type` | Что продаём | Как проверяется | Пример |
+    | --- | --- | --- | --- |
+    | `stock` | товар в штуках | остаток | букет, бутылка вина |
+    | `slots` | сеанс фиксированной длительности по расписанию | свободные места в сеансе | спа 60 минут |
+    | `rental` | аренда на выбранное время | свободные единицы на весь интервал | велосипед, беседка |
+    | `on_demand` | услуга в часы работы без лимита | часы работы и крайнее время заказа | ужин в номер |
+
+    ## Деньги и время
+    - Суммы — как в API ЮKassa: строка с двумя знаками после точки и валюта, `{"value": "1500.00", "currency": "RUB"}`.
+    - Время — ISO 8601 с часовым поясом. Даты без времени (`date`) — в часовом поясе продавца.
+
+    ## Ошибки
+    JSON `{"code": "...", "message": "..."}`. `message` — на русском, его можно отдать модели как есть.
+servers:
+  - url: http://localhost:8000/catalog/v1
+    description: Локальный запуск
+  - url: "{base_url}/catalog/v1"
+    description: Демо-стенд или учётная система продавца
+    variables:
+      base_url:
+        default: https://demo.example.com
+tags:
+  - name: Продавец
+    description: Кто продаёт и по каким правилам.
+  - name: Товары и услуги
+    description: Поиск и карточки позиций каталога.
+  - name: Наличие
+    description: Остатки, свободное время, вместимость, ограничения.
+  - name: Расчёт стоимости
+    description: Точная цена корзины. Единственный источник сумм для карточки подтверждения.
+  - name: Резервы и брони
+    description: Удержание позиций на время оплаты, бронирование и отмена. В основном вызывает бэкенд.
+security:
+  - serviceToken: []
+
+paths:
+  /merchants/{merchant_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Продавец]
+      operationId: getMerchantProfile
+      x-agent-tool: true
+      summary: Профиль продавца
+      description: |
+        **Инструмент агента.** Профиль продавца: чем занимается, часы работы, правила, политика отмены и категории каталога.
+        Вызови в начале диалога, чтобы знать, что продавец умеет и какие у него ограничения.
+      responses:
+        "200":
+          description: Профиль
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/products:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Товары и услуги]
+      operationId: searchProducts
+      x-agent-tool: true
+      summary: Найти товары и услуги
+      description: |
+        **Инструмент агента.** Ищет товары и услуги продавца.
+
+        `q` — запрос своими словами: «ужин на двоих», «расслабиться», «покататься». Ищем по названию, описанию и тегам.
+        Если гость назвал день, передай `date` — в каждой карточке будет `available_on_date`: есть ли позиция в этот день хоть в каком-то количестве.
+        Точное наличие на время и количество проверяй через `getSlots` или `checkAvailability`.
+
+        Возвращает краткие карточки. Подробности, варианты и ограничения — `getProduct`.
+      parameters:
+        - name: q
+          in: query
+          description: Запрос гостя своими словами.
+          schema:
+            type: string
+            maxLength: 200
+            example: ужин в номер на двоих
+        - name: category_id
+          in: query
+          description: Категория из профиля продавца.
+          schema:
+            type: string
+            example: restaurant
+        - name: availability_type
+          in: query
+          description: Тип наличия, см. таблицу в описании API.
+          schema:
+            $ref: "#/components/schemas/AvailabilityType"
+        - name: max_price
+          in: query
+          description: Максимальная цена за единицу, в рублях.
+          schema:
+            type: number
+            minimum: 0
+            example: 5000
+        - name: guests
+          in: query
+          description: Сколько человек. Отсекает позиции, которые не вмещают столько гостей.
+          schema:
+            type: integer
+            minimum: 1
+            example: 2
+        - name: date
+          in: query
+          description: День, на который нужна позиция. Включает поле `available_on_date` в ответе.
+          schema:
+            type: string
+            format: date
+            example: "2026-12-05"
+        - name: split_allowed
+          in: query
+          description: Только позиции, которые можно оплатить вскладчину.
+          schema:
+            type: boolean
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Найденные позиции, самые подходящие первыми
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductList"
+              example:
+                items:
+                  - id: dinner-for-two
+                    title: Сет «Ужин для двоих»
+                    short_description: Салат, горячее и десерт на двоих с доставкой в номер
+                    category_id: restaurant
+                    availability_type: on_demand
+                    price_from: { value: "3200.00", currency: RUB }
+                    pricing_model: per_item
+                    image_url: https://demo.example.com/static/park-hotel/dinner-for-two.jpg
+                    tags: [ужин, в номер, на двоих, романтика]
+                    split_allowed: false
+                    available_on_date: true
+                  - id: room-service-menu
+                    title: Меню ресторана с доставкой в номер
+                    short_description: Блюда из меню ресторана, доставка с 12:00 до 23:00
+                    category_id: restaurant
+                    availability_type: on_demand
+                    price_from: { value: "450.00", currency: RUB }
+                    pricing_model: per_item
+                    tags: [ужин, обед, в номер]
+                    split_allowed: false
+                    available_on_date: true
+                next_cursor: null
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/products/{product_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/ProductId"
+    get:
+      tags: [Товары и услуги]
+      operationId: getProduct
+      x-agent-tool: true
+      summary: Карточка товара или услуги
+      description: |
+        **Инструмент агента.** Полная карточка позиции: описание, варианты с ценами, как считается цена,
+        ограничения (крайнее время заказа, минимальная и максимальная длительность, вместимость),
+        условия отмены и что предложить в допродажу.
+        Вызови перед тем, как предлагать позицию гостю или уточнять детали.
+      responses:
+        "200":
+          description: Карточка
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/products/{product_id}/slots:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/ProductId"
+    get:
+      tags: [Наличие]
+      operationId: getSlots
+      x-agent-tool: true
+      summary: Свободное время на день
+      description: |
+        **Инструмент агента.** Свободное время на конкретный день для услуг по расписанию (`slots`) и аренды (`rental`).
+        Используй, когда гость спрашивает «когда можно?» или называет день без точного времени.
+
+        - Для `slots` — сеансы из расписания и сколько мест осталось в каждом.
+        - Для `rental` — с какого времени можно взять `quantity` единиц на `duration_minutes`.
+
+        Для `stock` и `on_demand` не нужен — вернёт `422`, используй `checkAvailability`.
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: День в часовом поясе продавца.
+          schema:
+            type: string
+            format: date
+            example: "2026-12-05"
+        - name: variant_id
+          in: query
+          description: Вариант, если у позиции есть варианты с разной длительностью.
+          schema:
+            type: string
+            example: spa-60
+        - name: quantity
+          in: query
+          description: Сколько мест или единиц нужно одновременно.
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+            example: 2
+        - name: duration_minutes
+          in: query
+          description: Для `rental` — на сколько минут нужна аренда. Для `slots` не передаётся.
+          schema:
+            type: integer
+            minimum: 15
+            example: 120
+      responses:
+        "200":
+          description: Свободное время
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlotList"
+              example:
+                product_id: spa-ritual
+                variant_id: spa-60
+                date: "2026-12-05"
+                timezone: Europe/Moscow
+                slots:
+                  - starts_at: "2026-12-05T18:00:00+03:00"
+                    ends_at: "2026-12-05T19:00:00+03:00"
+                    available_quantity: 1
+                  - starts_at: "2026-12-05T19:30:00+03:00"
+                    ends_at: "2026-12-05T20:30:00+03:00"
+                    available_quantity: 2
+                  - starts_at: "2026-12-05T21:00:00+03:00"
+                    ends_at: "2026-12-05T22:00:00+03:00"
+                    available_quantity: 2
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/NotScheduled"
+
+  /merchants/{merchant_id}/availability:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    post:
+      tags: [Наличие]
+      operationId: checkAvailability
+      x-agent-tool: true
+      summary: Проверить наличие
+      description: |
+        **Инструмент агента.** Проверяет, можно ли продать позиции в нужном количестве и на нужное время.
+        Учитывает остатки, расписание, вместимость, часы работы и ограничения: за сколько надо заказывать заранее,
+        до скольки принимаются заказы, минимальную и максимальную длительность.
+
+        Можно проверить сразу всю корзину. Для недоступных позиций возвращает понятную причину и ближайшие альтернативы —
+        предложи их гостю вместо отказа. Ничего не резервирует.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AvailabilityRequest"
+            example:
+              items:
+                - product_id: bike-rental
+                  variant_id: bike-adult
+                  quantity: 2
+                  starts_at: "2026-12-06T11:00:00+03:00"
+                  duration_minutes: 120
+                - product_id: spa-ritual
+                  variant_id: spa-60
+                  quantity: 2
+                  starts_at: "2026-12-06T14:00:00+03:00"
+      responses:
+        "200":
+          description: Результат проверки по каждой позиции
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AvailabilityResult"
+              example:
+                all_available: false
+                items:
+                  - product_id: bike-rental
+                    variant_id: bike-adult
+                    available: true
+                    available_quantity: 7
+                    alternatives: []
+                  - product_id: spa-ritual
+                    variant_id: spa-60
+                    available: false
+                    available_quantity: 0
+                    reason_code: slot_unavailable
+                    reason: На 14:00 свободных мест нет
+                    alternatives:
+                      - starts_at: "2026-12-06T15:30:00+03:00"
+                        ends_at: "2026-12-06T16:30:00+03:00"
+                        available_quantity: 2
+                      - starts_at: "2026-12-06T17:00:00+03:00"
+                        ends_at: "2026-12-06T18:00:00+03:00"
+                        available_quantity: 2
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/quotes:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    post:
+      tags: [Расчёт стоимости]
+      operationId: createQuote
+      x-agent-tool: true
+      summary: Рассчитать стоимость
+      description: |
+        **Инструмент агента.** Считает точную стоимость корзины по ценам продавца и заново проверяет наличие.
+        Возвращает расчёт с `id`, который действует до `valid_until`.
+
+        Не называй гостю итоговую сумму, пока нет расчёта. Карточку подтверждения бэкенд строит только из расчёта,
+        поэтому сумма, которую видит и платит гость, всегда совпадает с ценами продавца.
+
+        Если что-то недоступно — `409` с результатом проверки и альтернативами.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteRequest"
+            example:
+              items:
+                - product_id: dinner-for-two
+                  quantity: 1
+                - product_id: wine-bottle
+                  variant_id: wine-red
+                  quantity: 1
+              delivery:
+                room: "214"
+                deliver_at: "2026-12-05T20:00:00+03:00"
+      responses:
+        "201":
+          description: Расчёт готов
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quote"
+              example:
+                id: qt_5Fh8Kc
+                merchant_id: park-hotel
+                status: active
+                lines:
+                  - product_id: dinner-for-two
+                    title: Сет «Ужин для двоих»
+                    quantity: 1
+                    pricing_model: per_item
+                    unit_price: { value: "3200.00", currency: RUB }
+                    amount: { value: "3200.00", currency: RUB }
+                  - product_id: wine-bottle
+                    variant_id: wine-red
+                    title: Вино красное сухое, 0,75 л
+                    quantity: 1
+                    pricing_model: per_item
+                    unit_price: { value: "1800.00", currency: RUB }
+                    amount: { value: "1800.00", currency: RUB }
+                delivery:
+                  room: "214"
+                  deliver_at: "2026-12-05T20:00:00+03:00"
+                total: { value: "5000.00", currency: RUB }
+                warnings: []
+                created_at: "2026-12-05T17:03:05+03:00"
+                valid_until: "2026-12-05T17:33:05+03:00"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Unavailable"
+
+  /merchants/{merchant_id}/quotes/{quote_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/QuoteId"
+    get:
+      tags: [Расчёт стоимости]
+      operationId: getQuote
+      x-agent-tool: false
+      summary: Получить расчёт
+      description: |
+        **Только бэкенд.** Читает расчёт, чтобы построить карточку подтверждения для гостя.
+      responses:
+        "200":
+          description: Расчёт
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quote"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/holds:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    post:
+      tags: [Резервы и брони]
+      operationId: createHold
+      x-agent-tool: false
+      summary: Зарезервировать на время оплаты
+      description: |
+        **Только бэкенд.** Временно удерживает всё из расчёта, чтобы место или товар не ушли другому, пока гость платит.
+        Бэкенд вызывает сразу после того, как гость подтвердил карточку. Резерв снимается сам в `expires_at`.
+
+        Если за время, прошедшее с расчёта, что-то закончилось — `409` с альтернативами.
+        Если расчёт просрочен — `410`, нужен новый расчёт.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateHoldRequest"
+      responses:
+        "201":
+          description: Резерв создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Hold"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Unavailable"
+        "410":
+          $ref: "#/components/responses/QuoteExpired"
+
+  /merchants/{merchant_id}/holds/{hold_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/HoldId"
+    delete:
+      tags: [Резервы и брони]
+      operationId: releaseHold
+      x-agent-tool: false
+      summary: Снять резерв
+      description: |
+        **Только бэкенд.** Досрочно освобождает резерв: гость отказался от оплаты или платёж отменён.
+        Повторный вызов безопасен.
+      responses:
+        "204":
+          description: Резерв снят
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/bookings:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    post:
+      tags: [Резервы и брони]
+      operationId: createBooking
+      x-agent-tool: false
+      summary: Оформить бронь после оплаты
+      description: |
+        **Только бэкенд.** Превращает резерв в бронь, когда платёж в ЮKassa перешёл в `succeeded`.
+        Идемпотентно по `order_id`: повторный вызов вернёт ту же бронь.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBookingRequest"
+            example:
+              hold_id: hld_2Wq7Ne
+              order_id: ord_7Kp3Zx
+              payment_id: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+              guest:
+                name: Артём
+                room: "214"
+      responses:
+        "201":
+          description: Бронь оформлена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Booking"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/HoldNotActive"
+
+  /merchants/{merchant_id}/bookings/{booking_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/BookingId"
+    get:
+      tags: [Резервы и брони]
+      operationId: getBooking
+      x-agent-tool: true
+      summary: Бронь
+      description: |
+        **Инструмент агента.** Что и на какое время забронировано. Используй, когда гость спрашивает о своей брони:
+        «во сколько у меня спа?», «на сколько взяли велосипеды?». id брони есть в заказе гостя.
+      responses:
+        "200":
+          description: Бронь
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Booking"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/bookings/{booking_id}/cancellation:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/BookingId"
+    get:
+      tags: [Резервы и брони]
+      operationId: getCancellationTerms
+      x-agent-tool: true
+      summary: Условия отмены брони
+      description: |
+        **Инструмент агента.** Можно ли отменить бронь прямо сейчас, сколько вернём гостю и сколько удержим по правилам продавца.
+        Покажи гостю перед отменой. Саму отмену и возврат выполняет бэкенд после подтверждения гостя.
+      responses:
+        "200":
+          description: Условия отмены
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CancellationTerms"
+              example:
+                booking_id: bkg_9Tr4Hm
+                cancellable: true
+                refund_amount: { value: "9000.00", currency: RUB }
+                fee_amount: { value: "0.00", currency: RUB }
+                free_cancellation_until: "2026-12-06T12:00:00+03:00"
+                explanation: Бесплатная отмена до 12:00 — вернём всю сумму.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /merchants/{merchant_id}/bookings/{booking_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/BookingId"
+    post:
+      tags: [Резервы и брони]
+      operationId: cancelBooking
+      x-agent-tool: false
+      summary: Отменить бронь
+      description: |
+        **Только бэкенд.** Отменяет бронь и освобождает место. Бэкенд вызывает после того, как гость подтвердил отмену.
+        Возврат денег бэкенд делает отдельно через MCP ЮKassa на сумму `refund_amount` из ответа.
+        Повторный вызов вернёт уже отменённую бронь.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelBookingRequest"
+      responses:
+        "200":
+          description: Бронь отменена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Booking"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/NotCancellable"
+
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: Внутренний токен сервиса. Catalog API вызывает бэкенд агента, а не браузер гостя.
+
+  parameters:
+    MerchantId:
+      name: merchant_id
+      in: path
+      required: true
+      description: Идентификатор продавца — поле `id` в его конфиге.
+      schema:
+        type: string
+        pattern: "^[a-z0-9-]+$"
+        example: park-hotel
+    ProductId:
+      name: product_id
+      in: path
+      required: true
+      description: Идентификатор позиции каталога.
+      schema:
+        type: string
+        example: spa-ritual
+    QuoteId:
+      name: quote_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: qt_5Fh8Kc
+    HoldId:
+      name: hold_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: hld_2Wq7Ne
+    BookingId:
+      name: booking_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: bkg_9Tr4Hm
+    Limit:
+      name: limit
+      in: query
+      description: Сколько записей вернуть.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 20
+        default: 10
+    Cursor:
+      name: cursor
+      in: query
+      description: Курсор следующей страницы из `next_cursor`.
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: Запрос не прошёл валидацию
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: validation_error
+            message: Для аренды нужно указать duration_minutes
+    Unauthorized:
+      description: Нет сервисного токена или он неверный
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: unauthorized
+            message: Нужен сервисный токен
+    NotFound:
+      description: Продавец, позиция, расчёт, резерв или бронь не найдены
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: not_found
+            message: Позиция spa-90 не найдена у продавца park-hotel
+    NotScheduled:
+      description: У позиции нет расписания — это товар (`stock`) или услуга без лимита (`on_demand`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: not_scheduled
+            message: У «Сет Ужин для двоих» нет расписания, проверь наличие через checkAvailability
+    Unavailable:
+      description: Часть позиций недоступна. В `availability` — причины и альтернативы.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/UnavailableError"
+    QuoteExpired:
+      description: Расчёт просрочен, нужен новый
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: quote_expired
+            message: Расчёт устарел, пересчитай стоимость
+    HoldNotActive:
+      description: Резерв истёк, снят или уже превращён в бронь с другим заказом
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: hold_not_active
+            message: Резерв истёк
+    NotCancellable:
+      description: Бронь отменить нельзя
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: not_cancellable
+            message: Сеанс уже начался, отмена невозможна
+
+  schemas:
+    Amount:
+      type: object
+      description: Сумма в формате API ЮKassa.
+      required: [value, currency]
+      properties:
+        value:
+          type: string
+          pattern: "^\\d+\\.\\d{2}$"
+          description: Сумма с двумя знаками после точки.
+          example: "1500.00"
+        currency:
+          type: string
+          enum: [RUB]
+          description: Валюта. На хакатоне только рубли.
+
+    AvailabilityType:
+      type: string
+      enum: [stock, slots, rental, on_demand]
+      description: |
+        Как проверяется наличие:
+        - `stock` — товар в штуках, есть остаток;
+        - `slots` — сеансы по расписанию, есть места в сеансе;
+        - `rental` — аренда на выбранное время, есть свободные единицы;
+        - `on_demand` — услуга в часы работы без лимита.
+
+    PricingModel:
+      type: string
+      enum: [per_item, per_hour, per_person]
+      description: |
+        Как считается цена:
+        - `per_item` — за штуку или сеанс;
+        - `per_hour` — за час аренды одной единицы;
+        - `per_person` — за гостя.
+
+    MerchantProfile:
+      type: object
+      required: [id, name, description, timezone, working_hours, rules, categories]
+      properties:
+        id:
+          type: string
+          example: park-hotel
+        name:
+          type: string
+          example: Парк-отель (демо)
+        description:
+          type: string
+          example: Загородный парк-отель с рестораном, спа, прокатом и беседками
+        timezone:
+          type: string
+          description: Часовой пояс продавца, IANA.
+          example: Europe/Moscow
+        working_hours:
+          type: array
+          description: Часы работы продавца. У отдельных услуг могут быть свои часы — см. `constraints.available_hours` в карточке.
+          items:
+            $ref: "#/components/schemas/WorkingHours"
+        rules:
+          type: array
+          description: Правила продавца, которые агент должен соблюдать и объяснять гостю.
+          items:
+            type: string
+          example:
+            - Заказ в номер принимается с 12:00 до 23:00
+            - Спа работает с 10:00 до 22:00, вход с 16 лет
+            - Беседки бронируются минимум на 2 часа
+        cancellation_policy:
+          type: string
+          description: Общая политика отмены. У позиций могут быть свои условия.
+          example: Бесплатная отмена не позднее чем за 2 часа до начала
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/Category"
+      example:
+        id: park-hotel
+        name: Парк-отель (демо)
+        description: Загородный парк-отель с рестораном, спа, прокатом и беседками
+        timezone: Europe/Moscow
+        working_hours:
+          - days: [mon, tue, wed, thu, fri, sat, sun]
+            from: "07:00"
+            to: "23:00"
+        rules:
+          - Заказ в номер принимается с 12:00 до 23:00
+          - Спа работает с 10:00 до 22:00, вход с 16 лет
+          - Беседки бронируются минимум на 2 часа
+        cancellation_policy: Бесплатная отмена не позднее чем за 2 часа до начала
+        categories:
+          - { id: restaurant, title: Ресторан и доставка в номер }
+          - { id: spa, title: Спа }
+          - { id: rental, title: Прокат }
+          - { id: leisure, title: Беседки и отдых }
+
+    WorkingHours:
+      type: object
+      required: [days, from, to]
+      properties:
+        days:
+          type: array
+          items:
+            type: string
+            enum: [mon, tue, wed, thu, fri, sat, sun]
+        from:
+          type: string
+          pattern: "^\\d{2}:\\d{2}$"
+          example: "07:00"
+        to:
+          type: string
+          pattern: "^\\d{2}:\\d{2}$"
+          example: "23:00"
+
+    Category:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+          example: spa
+        title:
+          type: string
+          example: Спа
+
+    ProductList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProductSummary"
+        next_cursor:
+          type: string
+          nullable: true
+          description: Курсор следующей страницы, `null` — больше нет.
+
+    ProductSummary:
+      type: object
+      description: Краткая карточка позиции.
+      required: [id, title, short_description, category_id, availability_type, price_from, pricing_model, tags, split_allowed]
+      properties:
+        id:
+          type: string
+          example: dinner-for-two
+        title:
+          type: string
+          example: Сет «Ужин для двоих»
+        short_description:
+          type: string
+          example: Салат, горячее и десерт на двоих с доставкой в номер
+        category_id:
+          type: string
+          example: restaurant
+        availability_type:
+          $ref: "#/components/schemas/AvailabilityType"
+        price_from:
+          $ref: "#/components/schemas/Amount"
+        pricing_model:
+          $ref: "#/components/schemas/PricingModel"
+        image_url:
+          type: string
+          format: uri
+        tags:
+          type: array
+          items:
+            type: string
+          example: [ужин, в номер, на двоих]
+        split_allowed:
+          type: boolean
+          description: Можно ли оплатить вскладчину.
+        available_on_date:
+          type: boolean
+          description: Есть ли позиция в день `date` из запроса. Поле есть, только если `date` передан.
+
+    Product:
+      type: object
+      description: Полная карточка позиции.
+      required: [id, title, description, category_id, availability_type, pricing_model, price_from, variants, constraints, tags, split_allowed, upsell]
+      properties:
+        id:
+          type: string
+          example: spa-ritual
+        title:
+          type: string
+          example: Спа-ритуал
+        description:
+          type: string
+          example: Хаммам, массаж и чайная церемония. Можно вдвоём.
+        category_id:
+          type: string
+          example: spa
+        availability_type:
+          $ref: "#/components/schemas/AvailabilityType"
+        pricing_model:
+          $ref: "#/components/schemas/PricingModel"
+        price_from:
+          $ref: "#/components/schemas/Amount"
+        images:
+          type: array
+          items:
+            type: string
+            format: uri
+        variants:
+          type: array
+          description: Варианты позиции. Если вариант один — массив из одного элемента.
+          items:
+            $ref: "#/components/schemas/Variant"
+        constraints:
+          $ref: "#/components/schemas/Constraints"
+        cancellation:
+          $ref: "#/components/schemas/CancellationRule"
+        tags:
+          type: array
+          items:
+            type: string
+        attributes:
+          type: object
+          description: Дополнительные свойства для подбора, например аллергены, возраст, состав.
+          additionalProperties:
+            type: string
+          example:
+            возраст: с 16 лет
+        split_allowed:
+          type: boolean
+          description: Можно ли оплатить вскладчину.
+        upsell:
+          type: array
+          description: Что предложить вместе с этой позицией, с причиной для модели.
+          items:
+            $ref: "#/components/schemas/UpsellItem"
+      example:
+        id: spa-ritual
+        title: Спа-ритуал
+        description: Хаммам, массаж и чайная церемония. Можно вдвоём.
+        category_id: spa
+        availability_type: slots
+        pricing_model: per_person
+        price_from: { value: "4500.00", currency: RUB }
+        variants:
+          - id: spa-60
+            title: 60 минут
+            price: { value: "4500.00", currency: RUB }
+            duration_minutes: 60
+          - id: spa-90
+            title: 90 минут
+            price: { value: "6200.00", currency: RUB }
+            duration_minutes: 90
+        constraints:
+          min_quantity: 1
+          max_quantity: 2
+          lead_time_minutes: 60
+          available_hours: "10:00-22:00"
+        cancellation:
+          free_until_minutes_before: 120
+          fee_percent_after: 50
+          description: Бесплатно за 2 часа до начала, позже удерживаем 50%
+        tags: [спа, массаж, расслабиться, для двоих]
+        attributes:
+          возраст: с 16 лет
+        split_allowed: false
+        upsell:
+          - product_id: tea-ceremony-plus
+            title: Травяной чай и десерт после спа
+            price_from: { value: "600.00", currency: RUB }
+            reason: Хорошо дополняет спа, гости часто берут после сеанса
+
+    Variant:
+      type: object
+      required: [id, title, price]
+      properties:
+        id:
+          type: string
+          example: spa-60
+        title:
+          type: string
+          example: 60 минут
+        price:
+          $ref: "#/components/schemas/Amount"
+        duration_minutes:
+          type: integer
+          description: Длительность сеанса для `slots`.
+          example: 60
+        capacity:
+          type: integer
+          description: Сколько человек вмещает одна единица (беседка, лодка).
+          example: 10
+
+    Constraints:
+      type: object
+      description: Ограничения позиции. Нарушения `checkAvailability` вернёт с причиной.
+      properties:
+        min_quantity:
+          type: integer
+          example: 1
+        max_quantity:
+          type: integer
+          description: Максимум в одном заказе.
+          example: 2
+        lead_time_minutes:
+          type: integer
+          description: За сколько минут до начала нужно заказать.
+          example: 60
+        order_cutoff:
+          type: string
+          description: До скольки принимаются заказы на сегодня, время продавца.
+          pattern: "^\\d{2}:\\d{2}$"
+          example: "23:00"
+        available_hours:
+          type: string
+          description: Часы, в которые позиция доступна.
+          example: "10:00-22:00"
+        min_duration_minutes:
+          type: integer
+          description: Для `rental` — минимальная длительность.
+          example: 60
+        max_duration_minutes:
+          type: integer
+          example: 480
+        duration_step_minutes:
+          type: integer
+          description: Для `rental` — шаг длительности.
+          example: 60
+
+    CancellationRule:
+      type: object
+      properties:
+        free_until_minutes_before:
+          type: integer
+          description: До скольких минут до начала отмена бесплатная.
+          example: 120
+        fee_percent_after:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Сколько процентов удерживаем, если отменять позже. 100 — не возвращаем.
+          example: 50
+        description:
+          type: string
+          example: Бесплатно за 2 часа до начала, позже удерживаем 50%
+
+    UpsellItem:
+      type: object
+      required: [product_id, title, price_from, reason]
+      properties:
+        product_id:
+          type: string
+          example: wine-bottle
+        title:
+          type: string
+          example: Бутылка вина к ужину
+        price_from:
+          $ref: "#/components/schemas/Amount"
+        reason:
+          type: string
+          description: Почему предлагать — подсказка для модели.
+          example: К ужину на двоих гости часто берут вино
+
+    CartItem:
+      type: object
+      description: Позиция корзины для проверки наличия и расчёта.
+      required: [product_id]
+      properties:
+        product_id:
+          type: string
+          example: bike-rental
+        variant_id:
+          type: string
+          description: Обязателен, если у позиции больше одного варианта.
+          example: bike-adult
+        quantity:
+          type: integer
+          minimum: 1
+          default: 1
+          description: Сколько штук, мест в сеансе или единиц аренды.
+          example: 2
+        starts_at:
+          type: string
+          format: date-time
+          description: Начало. Обязательно для `slots` и `rental`, для доставки — используй `delivery.deliver_at` в расчёте.
+          example: "2026-12-06T11:00:00+03:00"
+        duration_minutes:
+          type: integer
+          description: Длительность. Обязательно для `rental`.
+          example: 120
+        guests:
+          type: integer
+          minimum: 1
+          description: Сколько человек — для проверки вместимости (например, беседка до 10 человек).
+          example: 6
+
+    AvailabilityRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/CartItem"
+
+    AvailabilityResult:
+      type: object
+      required: [all_available, items]
+      properties:
+        all_available:
+          type: boolean
+          description: "`true`, если доступны все позиции."
+        items:
+          type: array
+          description: Результат по каждой позиции в том же порядке, что в запросе.
+          items:
+            $ref: "#/components/schemas/ItemAvailability"
+
+    ItemAvailability:
+      type: object
+      required: [product_id, available, alternatives]
+      properties:
+        product_id:
+          type: string
+        variant_id:
+          type: string
+        available:
+          type: boolean
+        available_quantity:
+          type: integer
+          description: Сколько можно взять на это время.
+        reason_code:
+          type: string
+          description: Почему недоступно. Только если `available = false`.
+          enum:
+            - out_of_stock
+            - slot_unavailable
+            - outside_working_hours
+            - order_cutoff_passed
+            - lead_time_too_short
+            - exceeds_capacity
+            - quantity_out_of_range
+            - duration_out_of_range
+            - starts_at_required
+            - variant_required
+            - product_inactive
+        reason:
+          type: string
+          description: Причина по-русски — можно передать гостю.
+          example: На 14:00 свободных мест нет
+        alternatives:
+          type: array
+          description: Ближайшее доступное время или похожие позиции. Пустой массив — альтернатив нет.
+          items:
+            $ref: "#/components/schemas/Alternative"
+
+    Alternative:
+      type: object
+      required: [available_quantity]
+      properties:
+        product_id:
+          type: string
+          description: Есть, если альтернатива — другая позиция.
+        variant_id:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        available_quantity:
+          type: integer
+
+    SlotList:
+      type: object
+      required: [product_id, date, timezone, slots]
+      properties:
+        product_id:
+          type: string
+        variant_id:
+          type: string
+        date:
+          type: string
+          format: date
+        timezone:
+          type: string
+          example: Europe/Moscow
+        slots:
+          type: array
+          description: Только время, где свободно не меньше `quantity`. По возрастанию.
+          items:
+            $ref: "#/components/schemas/Slot"
+
+    Slot:
+      type: object
+      required: [starts_at, ends_at, available_quantity]
+      properties:
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        available_quantity:
+          type: integer
+          description: Сколько мест или единиц свободно.
+
+    Delivery:
+      type: object
+      description: Доставка или место оказания услуги.
+      properties:
+        room:
+          type: string
+          description: Номер комнаты.
+          example: "214"
+        deliver_at:
+          type: string
+          format: date-time
+          description: Ко скольки доставить.
+        address:
+          type: string
+          description: Адрес — для продавцов с доставкой по городу.
+
+    QuoteRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/CartItem"
+        delivery:
+          $ref: "#/components/schemas/Delivery"
+
+    Quote:
+      type: object
+      required: [id, merchant_id, status, lines, total, warnings, created_at, valid_until]
+      properties:
+        id:
+          type: string
+          example: qt_5Fh8Kc
+        merchant_id:
+          type: string
+          example: park-hotel
+        status:
+          type: string
+          enum: [active, expired, used]
+          description: "`active` — можно резервировать, `expired` — просрочен, `used` — по нему уже создан резерв."
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+        delivery:
+          $ref: "#/components/schemas/Delivery"
+        total:
+          $ref: "#/components/schemas/Amount"
+        warnings:
+          type: array
+          description: Что стоит сказать гостю, например «доставка к 20:00 возможна, но кухня просит заказать заранее».
+          items:
+            type: string
+        created_at:
+          type: string
+          format: date-time
+        valid_until:
+          type: string
+          format: date-time
+          description: До этого времени по расчёту можно поставить резерв.
+
+    QuoteLine:
+      type: object
+      required: [product_id, title, quantity, pricing_model, unit_price, amount]
+      properties:
+        product_id:
+          type: string
+        variant_id:
+          type: string
+        title:
+          type: string
+          description: Название для карточки подтверждения и чека.
+        quantity:
+          type: integer
+        pricing_model:
+          $ref: "#/components/schemas/PricingModel"
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        duration_minutes:
+          type: integer
+        unit_price:
+          $ref: "#/components/schemas/Amount"
+        amount:
+          $ref: "#/components/schemas/Amount"
+
+    CreateHoldRequest:
+      type: object
+      required: [quote_id]
+      properties:
+        quote_id:
+          type: string
+          example: qt_5Fh8Kc
+        ttl_minutes:
+          type: integer
+          minimum: 5
+          maximum: 60
+          default: 15
+          description: На сколько минут удержать. Должно хватить на оплату.
+
+    Hold:
+      type: object
+      required: [id, quote_id, status, created_at, expires_at]
+      properties:
+        id:
+          type: string
+          example: hld_2Wq7Ne
+        quote_id:
+          type: string
+          example: qt_5Fh8Kc
+        status:
+          type: string
+          enum: [active, released, expired, converted]
+          description: "`active` — держим, `released` — снят, `expired` — истёк, `converted` — стал бронью."
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    Guest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          example: Артём
+        phone:
+          type: string
+          example: "+79990000000"
+        room:
+          type: string
+          example: "214"
+
+    CreateBookingRequest:
+      type: object
+      required: [hold_id, order_id, payment_id, guest]
+      properties:
+        hold_id:
+          type: string
+        order_id:
+          type: string
+          description: Заказ в бэкенде. По нему операция идемпотентна.
+        payment_id:
+          type: string
+          description: Успешный платёж в ЮKassa.
+        guest:
+          $ref: "#/components/schemas/Guest"
+        comment:
+          type: string
+          description: Пожелания гостя для персонала.
+
+    Booking:
+      type: object
+      required: [id, status, order_id, lines, total, guest, created_at]
+      properties:
+        id:
+          type: string
+          example: bkg_9Tr4Hm
+        status:
+          type: string
+          enum: [confirmed, canceled, completed]
+          description: "`confirmed` — действует, `canceled` — отменена, `completed` — услуга оказана."
+        order_id:
+          type: string
+          example: ord_7Kp3Zx
+        lines:
+          type: array
+          items:
+            $ref: "#/components/schemas/QuoteLine"
+        delivery:
+          $ref: "#/components/schemas/Delivery"
+        total:
+          $ref: "#/components/schemas/Amount"
+        guest:
+          $ref: "#/components/schemas/Guest"
+        comment:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        canceled_at:
+          type: string
+          format: date-time
+        refund_amount:
+          $ref: "#/components/schemas/Amount"
+
+    CancellationTerms:
+      type: object
+      required: [booking_id, cancellable, refund_amount, fee_amount, explanation]
+      properties:
+        booking_id:
+          type: string
+        cancellable:
+          type: boolean
+        refund_amount:
+          $ref: "#/components/schemas/Amount"
+        fee_amount:
+          $ref: "#/components/schemas/Amount"
+        free_cancellation_until:
+          type: string
+          format: date-time
+          description: До какого момента отмена бесплатная.
+        explanation:
+          type: string
+          description: Объяснение для гостя по-русски.
+
+    CancelBookingRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: Причина со слов гостя.
+          example: Планы поменялись
+
+    UnavailableError:
+      type: object
+      required: [code, message, availability]
+      properties:
+        code:
+          type: string
+          example: unavailable
+        message:
+          type: string
+          example: Часть позиций недоступна
+        availability:
+          $ref: "#/components/schemas/AvailabilityResult"
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Машиночитаемый код ошибки.
+        message:
+          type: string
+          description: Описание по-русски.
