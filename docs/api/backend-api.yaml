@@ -1,0 +1,2222 @@
+openapi: 3.0.3
+info:
+  title: kassir-agent — API бэкенда (для фронта)
+  version: 0.1.0
+  description: |
+    Всё, что нужно фронтенду: гость, продавцы, чат с агентом, подтверждения операций с деньгами,
+    заказы, платежи и разделение оплаты. Фронт — это виджет чата на сайте продавца, страница сбора
+    для разделения оплаты и страница возврата после оплаты.
+
+    ## Как начать без бэкенда
+    Поднять мок-сервер по этому файлу — он отвечает примерами из спецификации:
+
+    ```bash
+    npx @stoplight/prism-cli mock docs/api/backend-api.yaml
+    ```
+
+    Мок слушает `http://127.0.0.1:4010`, пути те же, без префикса `/api/v1`.
+
+    ## Экраны и методы
+    | Экран | Методы |
+    | --- | --- |
+    | Загрузка виджета | `GET /merchants/{merchant_id}`, `POST /auth/guest` (если нет токена), `POST /chats` |
+    | Чат | `GET /chats/{chat_id}/messages`, `POST /chats/{chat_id}/messages`, `POST /chats/{chat_id}/reset` |
+    | Карточка подтверждения в чате | `POST /confirmations/{confirmation_id}` |
+    | Возврат после оплаты | `GET /payments/{payment_id}` или `GET /orders/{order_id}` |
+    | Мои заказы | `GET /orders`, `GET /orders/{order_id}`, `POST /orders/{order_id}/cancel`, `POST /orders/{order_id}/payment-link` |
+    | Разделение оплаты (организатор) | `POST /splits`, `GET /splits/{split_id}`, `POST /splits/{split_id}/cover`, `POST /splits/{split_id}/cancel` |
+    | Страница сбора (участник) | `GET /public/splits/{public_token}`, `POST /public/splits/{public_token}/shares/{share_id}/payment` |
+    | Профиль | `GET /me`, `PATCH /me` |
+
+    ## Авторизация
+    Гость анонимный. При первом запуске фронт вызывает `POST /auth/guest`, сохраняет `access_token`
+    в `localStorage` и дальше передаёт его в заголовке `Authorization: Bearer <access_token>`.
+    Токен живёт 30 дней. Получили `401` — создаём нового гостя.
+
+    Без токена работают: `/health`, `/auth/guest`, `/merchants`, `/merchants/{merchant_id}`, `/public/...`.
+
+    ## Как устроен чат
+    1. Гость пишет текст или нажимает кнопку варианта — `POST /chats/{chat_id}/messages`.
+       Ответ синхронный: в нём сообщение гостя и все ответы агента. Агент думает несколько секунд — показываем «печатает».
+    2. Сообщение агента — это текст плюс блоки: варианты, карточки товаров, карточка подтверждения,
+       ссылка на оплату, статус платежа, заказ, сбор долей.
+    3. Агент может написать сам, например «Оплачено». Пока чат открыт, фронт раз в 2–3 секунды вызывает
+       `GET /chats/{chat_id}/messages?after=<id последнего сообщения>`.
+
+    ## Деньги
+    - Операция с деньгами выполняется **только** после `POST /confirmations/{confirmation_id}` с `approve`.
+      Это гарантирует бэкенд: модель сама провести платёж или возврат не может.
+    - Суммы — как в API ЮKassa: строка с двумя знаками после точки и валюта, `{"value": "3200.00", "currency": "RUB"}`.
+    - Оплата проходит на странице ЮKassa по `payment_url`. Открываем в новой вкладке.
+    - После оплаты ЮKassa возвращает гостя на `{FRONTEND_URL}/payment/return?order_id=<order_id>&payment_id=<payment_id>`.
+      Эту страницу делает фронт: показывает статус из `GET /payments/{payment_id}`.
+
+    ## CORS
+    Запросы из браузера принимаются с адреса фронта и с сайтов из `widget.allowed_origins` в конфиге продавца.
+
+    ## Ошибки
+    Любая ошибка — JSON `{"code": "...", "message": "..."}`. `code` — для логики фронта, `message` — для показа гостю, на русском.
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Локальный бэкенд
+  - url: http://127.0.0.1:4010
+    description: Мок-сервер Prism
+  - url: "{base_url}/api/v1"
+    description: Демо-стенд
+    variables:
+      base_url:
+        default: https://demo.example.com
+        description: Внешний адрес сервиса (`PUBLIC_BASE_URL`)
+tags:
+  - name: Служебное
+  - name: Авторизация
+    description: Анонимный гость и его токен.
+  - name: Профиль
+    description: Что агент знает о госте, чтобы не переспрашивать.
+  - name: Продавцы
+    description: Публичная информация о продавце и настройки виджета.
+  - name: Чат
+    description: Диалог гостя с агентом.
+  - name: Подтверждения
+    description: Подтверждение операций с деньгами. Без `approve` ничего не списывается и не возвращается.
+  - name: Заказы
+    description: Заказы гостя, их оплата и отмена.
+  - name: Платежи
+    description: Статус платежа — для страницы возврата после оплаты.
+  - name: Разделение оплаты — организатор
+    description: Сбор денег с компании за один заказ. Управляет организатор — гость, который создал заказ.
+  - name: Разделение оплаты — участник
+    description: Страница сбора по ссылке. Без регистрации и токена — доступ по `public_token` из ссылки.
+security:
+  - guestToken: []
+
+paths:
+  /health:
+    get:
+      tags: [Служебное]
+      operationId: getHealth
+      summary: Проверка, что сервис жив
+      security: []
+      responses:
+        "200":
+          description: Сервис работает
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /auth/guest:
+    post:
+      tags: [Авторизация]
+      operationId: createGuest
+      summary: Создать гостя
+      description: |
+        Создаёт анонимного гостя и выдаёт токен. Вызывать, когда в `localStorage` нет токена или бэкенд ответил `401`.
+      security: []
+      responses:
+        "201":
+          description: Гость создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthResponse"
+              example:
+                access_token: mock-token
+                token_type: Bearer
+                expires_at: "2027-01-04T17:00:00+03:00"
+                guest:
+                  id: gst_1Ab2Cd
+                  preferences: { allergies: [] }
+                  created_at: "2026-12-05T17:00:00+03:00"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /me:
+    get:
+      tags: [Профиль]
+      operationId: getMe
+      summary: Мой профиль
+      responses:
+        "200":
+          description: Профиль гостя
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [Профиль]
+      operationId: updateMe
+      summary: Обновить профиль
+      description: |
+        Обновляет переданные поля, остальные не трогает. Агент заполняет профиль из диалога сам,
+        этот метод — для экрана профиля, если гость хочет поправить данные.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMeRequest"
+      responses:
+        "200":
+          description: Обновлённый профиль
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /merchants:
+    get:
+      tags: [Продавцы]
+      operationId: listMerchants
+      summary: Подключённые продавцы
+      description: Список продавцов для демо-страницы и выбора продавца.
+      security: []
+      responses:
+        "200":
+          description: Продавцы
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantList"
+              example:
+                items:
+                  - id: park-hotel
+                    name: Парк-отель (демо)
+                    short_description: Ресторан, спа, прокат и беседки
+                    logo_url: https://demo.example.com/static/park-hotel/logo.png
+                  - id: flower-shop
+                    name: Цветочная лавка (демо)
+                    short_description: Букеты с доставкой по городу
+                    logo_url: https://demo.example.com/static/flower-shop/logo.png
+
+  /merchants/{merchant_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Продавцы]
+      operationId: getMerchant
+      summary: Продавец и настройки виджета
+      description: |
+        Название, описание и всё для отрисовки виджета: приветствие, цвет, расположение, подсказки-кнопки.
+        Виджет вызывает при загрузке страницы.
+      security: []
+      responses:
+        "200":
+          description: Продавец
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Merchant"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /chats:
+    post:
+      tags: [Чат]
+      operationId: openChat
+      summary: Открыть чат с продавцом
+      description: |
+        Возвращает активный чат гостя с этим продавцом вместе с историей или создаёт новый с приветствием агента.
+        `200` — чат уже был, `201` — создан новый.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenChatRequest"
+      responses:
+        "200":
+          description: Существующий чат с историей
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatWithMessages"
+        "201":
+          description: Новый чат с приветствием
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatWithMessages"
+              example:
+                chat:
+                  id: cht_4Nm8Rt
+                  merchant: { id: park-hotel, name: Парк-отель (демо) }
+                  status: active
+                  created_at: "2026-12-05T17:01:00+03:00"
+                  last_message_at: "2026-12-05T17:01:00+03:00"
+                messages:
+                  - id: msg_100
+                    chat_id: cht_4Nm8Rt
+                    role: agent
+                    created_at: "2026-12-05T17:01:00+03:00"
+                    text: Здравствуйте! Подскажу с ужином, спа и прокатом. Что хотите?
+                    blocks:
+                      - type: options
+                        options:
+                          - { id: opt_q1, label: Ужин в номер }
+                          - { id: opt_q2, label: Записаться в спа }
+                          - { id: opt_q3, label: Беседка на компанию }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    get:
+      tags: [Чат]
+      operationId: listChats
+      summary: Мои чаты
+      parameters:
+        - name: merchant_id
+          in: query
+          description: Только чаты с этим продавцом.
+          schema:
+            type: string
+            example: park-hotel
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Чаты, свежие первыми
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /chats/{chat_id}:
+    parameters:
+      - $ref: "#/components/parameters/ChatId"
+    get:
+      tags: [Чат]
+      operationId: getChat
+      summary: Чат
+      responses:
+        "200":
+          description: Чат без сообщений
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Chat"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /chats/{chat_id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/ChatId"
+    get:
+      tags: [Чат]
+      operationId: listMessages
+      summary: История и новые сообщения
+      description: |
+        Сообщения по порядку, от старых к новым.
+        Для новых сообщений (например, «Оплачено») фронт раз в 2–3 секунды вызывает метод с `after` = id последнего полученного.
+      parameters:
+        - name: after
+          in: query
+          description: Вернуть только сообщения после этого id. Без параметра — с начала.
+          schema:
+            type: string
+            example: msg_104
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Сообщения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+              example:
+                messages:
+                  - id: msg_107
+                    chat_id: cht_4Nm8Rt
+                    role: agent
+                    created_at: "2026-12-05T17:06:40+03:00"
+                    text: Оплачено ✅ Заказ передан на кухню, принесут к 20:00.
+                    blocks:
+                      - type: order
+                        order:
+                          id: ord_7Kp3Zx
+                          number: PH-1042
+                          merchant: { id: park-hotel, name: Парк-отель (демо) }
+                          status: paid
+                          title: Ужин в номер 214 к 20:00
+                          total: { value: "5000.00", currency: RUB }
+                          created_at: "2026-12-05T17:04:30+03:00"
+                has_more: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Чат]
+      operationId: sendMessage
+      summary: Написать агенту
+      description: |
+        Текст гостя или нажатая кнопка. Нужно передать ровно одно поле: `text` или `option_id`.
+        `option_id` берётся из блока `options` или из карточки товара в блоке `products`.
+
+        Ответ синхронный: сообщение гостя и все ответы агента. Пока агент отвечает, новое сообщение в этот чат вернёт `409`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessageRequest"
+            examples:
+              text:
+                summary: Гость пишет текст
+                value:
+                  text: Хотим поужинать в номере, нас двое, к восьми
+              option:
+                summary: Гость нажал кнопку
+                value:
+                  option_id: opt_p1
+      responses:
+        "200":
+          description: Сообщение гостя и ответы агента
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+              examples:
+                products:
+                  summary: Агент показывает карточки товаров
+                  value:
+                    messages:
+                      - id: msg_101
+                        chat_id: cht_4Nm8Rt
+                        role: guest
+                        created_at: "2026-12-05T17:02:11+03:00"
+                        text: Хотим поужинать в номере, нас двое, к восьми
+                        blocks: []
+                      - id: msg_102
+                        chat_id: cht_4Nm8Rt
+                        role: agent
+                        created_at: "2026-12-05T17:02:16+03:00"
+                        text: К 20:00 успеем. Есть готовый сет на двоих или можно собрать из меню. К сету часто берут вино.
+                        blocks:
+                          - type: products
+                            products:
+                              - product_id: dinner-for-two
+                                title: Сет «Ужин для двоих»
+                                subtitle: Салат, горячее и десерт
+                                image_url: https://demo.example.com/static/park-hotel/dinner-for-two.jpg
+                                price: { value: "3200.00", currency: RUB }
+                                option_id: opt_p1
+                              - product_id: wine-bottle
+                                title: Вино красное сухое
+                                subtitle: 0,75 л
+                                price: { value: "1800.00", currency: RUB }
+                                option_id: opt_p2
+                          - type: options
+                            options:
+                              - { id: opt_p3, label: Сет и вино }
+                              - { id: opt_p4, label: Собрать из меню }
+                    has_more: false
+                confirmation:
+                  summary: Агент просит подтвердить оплату
+                  value:
+                    messages:
+                      - id: msg_103
+                        chat_id: cht_4Nm8Rt
+                        role: guest
+                        created_at: "2026-12-05T17:03:02+03:00"
+                        text: Сет и вино, номер 214
+                        blocks: []
+                      - id: msg_104
+                        chat_id: cht_4Nm8Rt
+                        role: agent
+                        created_at: "2026-12-05T17:03:07+03:00"
+                        text: Проверьте заказ.
+                        blocks:
+                          - type: confirmation
+                            confirmation:
+                              id: cnf_3Kd9Xa
+                              status: pending
+                              action: create_invoice
+                              title: Ужин в номер 214 к 20:00
+                              merchant: { id: park-hotel, name: Парк-отель (демо) }
+                              items:
+                                - product_id: dinner-for-two
+                                  title: Сет «Ужин для двоих»
+                                  quantity: 1
+                                  unit_price: { value: "3200.00", currency: RUB }
+                                  amount: { value: "3200.00", currency: RUB }
+                                - product_id: wine-bottle
+                                  variant_id: wine-red
+                                  title: Вино красное сухое, 0,75 л
+                                  quantity: 1
+                                  unit_price: { value: "1800.00", currency: RUB }
+                                  amount: { value: "1800.00", currency: RUB }
+                              total: { value: "5000.00", currency: RUB }
+                              order_id: ord_7Kp3Zx
+                              chat_id: cht_4Nm8Rt
+                              expires_at: "2026-12-05T17:18:07+03:00"
+                    has_more: false
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /chats/{chat_id}/reset:
+    parameters:
+      - $ref: "#/components/parameters/ChatId"
+    post:
+      tags: [Чат]
+      operationId: resetChat
+      summary: Начать диалог заново
+      description: |
+        Очищает историю чата и отменяет неподтверждённые карточки. Оплаченные заказы и сборы остаются.
+        Возвращает новое приветствие.
+      responses:
+        "200":
+          description: Чат сброшен
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /confirmations/{confirmation_id}:
+    parameters:
+      - $ref: "#/components/parameters/ConfirmationId"
+    get:
+      tags: [Подтверждения]
+      operationId: getConfirmation
+      summary: Карточка подтверждения
+      description: Та же карточка, что приходит в блоке `confirmation`. Видна только гостю, для которого создана.
+      responses:
+        "200":
+          description: Карточка
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      tags: [Подтверждения]
+      operationId: decideConfirmation
+      summary: Подтвердить или отклонить
+      description: |
+        Кнопки «Подтвердить» и «Отмена» на карточке.
+
+        - `approve` — бэкенд выполняет операцию ровно с теми суммами, что в карточке. Если это оплата —
+          в ответе `payment_link`, открываем `payment_url` в новой вкладке.
+        - `reject` — ничего не происходит, агент спрашивает, что изменить.
+
+        В `messages` — новые сообщения агента в чате, их нужно дорисовать.
+        Повторное решение по той же карточке — `409` (`confirmation_already_decided`), просроченная карточка — `409` (`confirmation_expired`).
+        Повторная доставка того же `approve` не создаёт второй платёж.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmationDecision"
+      responses:
+        "200":
+          description: Решение принято
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmationResult"
+              example:
+                confirmation:
+                  id: cnf_3Kd9Xa
+                  status: approved
+                  action: create_invoice
+                  title: Ужин в номер 214 к 20:00
+                  merchant: { id: park-hotel, name: Парк-отель (демо) }
+                  total: { value: "5000.00", currency: RUB }
+                  order_id: ord_7Kp3Zx
+                  chat_id: cht_4Nm8Rt
+                  expires_at: "2026-12-05T17:18:07+03:00"
+                payment_link:
+                  payment_id: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+                  payment_url: https://yoomoney.ru/checkout/payments/v2/contract?orderId=2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+                  amount: { value: "5000.00", currency: RUB }
+                  expires_at: "2026-12-05T18:04:30+03:00"
+                messages:
+                  - id: msg_105
+                    chat_id: cht_4Nm8Rt
+                    role: agent
+                    created_at: "2026-12-05T17:04:30+03:00"
+                    text: Счёт на 5 000 ₽ готов. Оплатите по ссылке — я сам проверю оплату.
+                    blocks:
+                      - type: payment_link
+                        payment_link:
+                          payment_id: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+                          payment_url: https://yoomoney.ru/checkout/payments/v2/contract?orderId=2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+                          amount: { value: "5000.00", currency: RUB }
+                          expires_at: "2026-12-05T18:04:30+03:00"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/PaymentProviderError"
+
+  /orders:
+    get:
+      tags: [Заказы]
+      operationId: listOrders
+      summary: Мои заказы
+      parameters:
+        - name: merchant_id
+          in: query
+          schema:
+            type: string
+            example: park-hotel
+        - name: status
+          in: query
+          description: Фильтр по статусу, можно несколько через запятую.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/OrderStatus"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Заказы, свежие первыми
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderList"
+              example:
+                items:
+                  - id: ord_7Kp3Zx
+                    number: PH-1042
+                    merchant: { id: park-hotel, name: Парк-отель (демо) }
+                    status: paid
+                    title: Ужин в номер 214 к 20:00
+                    total: { value: "5000.00", currency: RUB }
+                    starts_at: "2026-12-05T20:00:00+03:00"
+                    created_at: "2026-12-05T17:04:30+03:00"
+                  - id: ord_2Vb6Ty
+                    number: PH-1043
+                    merchant: { id: park-hotel, name: Парк-отель (демо) }
+                    status: collecting
+                    title: Беседка с мангалом, сб 14:00–18:00
+                    total: { value: "6000.00", currency: RUB }
+                    starts_at: "2026-12-12T14:00:00+03:00"
+                    created_at: "2026-12-05T18:10:00+03:00"
+                next_cursor: null
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /orders/{order_id}:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    get:
+      tags: [Заказы]
+      operationId: getOrder
+      summary: Заказ
+      description: Состав, оплаты, возвраты и можно ли отменить. Статус оплаты бэкенд сверяет с ЮKassa через MCP.
+      responses:
+        "200":
+          description: Заказ
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /orders/{order_id}/payment-link:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Заказы]
+      operationId: renewPaymentLink
+      summary: Новая ссылка на оплату
+      description: |
+        Кнопка «Оплатить» у неоплаченного заказа, если прежняя ссылка истекла или платёж отменён.
+        Сумма та же, что гость уже подтвердил, поэтому новое подтверждение не нужно.
+        Работает только в статусе `awaiting_payment`.
+      responses:
+        "201":
+          description: Новая ссылка
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "502":
+          $ref: "#/components/responses/PaymentProviderError"
+
+  /orders/{order_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Заказы]
+      operationId: cancelOrder
+      summary: Отменить заказ
+      description: |
+        Кнопка «Отменить». Ничего не отменяет сразу: бэкенд считает возврат по правилам продавца
+        и возвращает карточку подтверждения (`action: cancel_order`, `total` — сумма возврата).
+        Отмена и возврат через MCP ЮKassa выполняются после `POST /confirmations/{confirmation_id}` с `approve`.
+        Если отменить нельзя — `409` с причиной.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CancelOrderRequest"
+      responses:
+        "201":
+          description: Карточка подтверждения отмены
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+              example:
+                id: cnf_8Rw2Pk
+                status: pending
+                action: cancel_order
+                title: Отменить спа-ритуал 6 декабря в 14:00 и вернуть 9 000 ₽
+                merchant: { id: park-hotel, name: Парк-отель (демо) }
+                total: { value: "9000.00", currency: RUB }
+                order_id: ord_3Hs5Lq
+                expires_at: "2026-12-05T21:15:00+03:00"
+                warnings: ["Бесплатная отмена до 12:00 6 декабря"]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /payments/{payment_id}:
+    parameters:
+      - name: payment_id
+        in: path
+        required: true
+        description: id платежа в ЮKassa из `payment_link` или из заказа.
+        schema:
+          type: string
+          example: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+    get:
+      tags: [Платежи]
+      operationId: getPayment
+      summary: Статус платежа
+      description: |
+        Для страницы `/payment/return`. Бэкенд сразу сверяет статус с ЮKassa через MCP.
+        Если статус ещё `pending`, фронт повторяет запрос раз в 2 секунды до 30 секунд, потом показывает «ждём подтверждения от банка».
+      responses:
+        "200":
+          description: Платёж
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+              example:
+                id: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+                order_id: ord_7Kp3Zx
+                kind: invoice
+                status: succeeded
+                amount: { value: "5000.00", currency: RUB }
+                method: bank_card
+                created_at: "2026-12-05T17:04:30+03:00"
+                paid_at: "2026-12-05T17:06:31+03:00"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /splits:
+    post:
+      tags: [Разделение оплаты — организатор]
+      operationId: createSplit
+      summary: Разделить оплату заказа
+      description: |
+        Кнопка «Разделить оплату» у неоплаченного заказа. Агент делает то же самое, когда гость пишет «нас шестеро, скинемся поровну».
+
+        Метод не трогает деньги: создаёт сбор в статусе `awaiting_confirmation` и возвращает его с `confirmation_id`.
+        Сбор начнётся после `POST /confirmations/{confirmation_id}` с `approve`, тогда появится `public_url`.
+
+        Правила:
+        - заказ в статусе `awaiting_payment`, все его позиции можно оплачивать вскладчину;
+        - `participants` — от 2 до 20, первый — организатор;
+        - `mode: equal` — поровну, остаток копеек добавляется к доле организатора, `amount` не передаётся;
+        - `mode: custom` — у каждого своя `amount`, в сумме они должны дать сумму заказа, иначе `422`;
+        - `deadline` — не раньше чем через 15 минут и не позже начала услуги.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSplitRequest"
+            examples:
+              equal:
+                summary: Поровну на шестерых
+                value:
+                  order_id: ord_2Vb6Ty
+                  mode: equal
+                  participants:
+                    - name: Артём
+                    - name: Маша
+                    - name: Олег
+                    - {}
+                    - {}
+                    - {}
+                  deadline: "2026-12-11T20:00:00+03:00"
+              custom:
+                summary: Разные суммы
+                value:
+                  order_id: ord_6Gt1Mn
+                  mode: custom
+                  participants:
+                    - name: Артём
+                      amount: { value: "4000.00", currency: RUB }
+                    - name: Маша
+                      amount: { value: "2500.00", currency: RUB }
+                    - name: Олег
+                      amount: { value: "2500.00", currency: RUB }
+                  deadline: "2026-12-11T18:00:00+03:00"
+      responses:
+        "201":
+          description: Сбор создан и ждёт подтверждения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Split"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+
+  /splits/{split_id}:
+    parameters:
+      - $ref: "#/components/parameters/SplitId"
+    get:
+      tags: [Разделение оплаты — организатор]
+      operationId: getSplit
+      summary: Состояние сбора
+      description: Кто оплатил, сколько собрано и сколько осталось. Видит только организатор.
+      responses:
+        "200":
+          description: Сбор
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Split"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /splits/{split_id}/cover:
+    parameters:
+      - $ref: "#/components/parameters/SplitId"
+    post:
+      tags: [Разделение оплаты — организатор]
+      operationId: coverSplit
+      summary: Доплатить за остальных
+      description: |
+        Организатор оплачивает все свободные доли одним платежом. Доли, по которым участник уже платит (`pending`), не входят.
+        Возвращает карточку подтверждения (`action: cover_split`); после `approve` в ответе будет `payment_link`.
+        Доступно в статусах сбора `collecting` и `expired`.
+      responses:
+        "201":
+          description: Карточка подтверждения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /splits/{split_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/SplitId"
+    post:
+      tags: [Разделение оплаты — организатор]
+      operationId: cancelSplit
+      summary: Отменить сбор
+      description: |
+        Свободные доли закрываются, оплаченные возвращаются через MCP ЮKassa.
+        Возвращает карточку подтверждения (`action: cancel_split`, `total` — сумма возвратов).
+        После `approve` сбор переходит в `canceling`, а когда возвраты оформлены — в `canceled`.
+      responses:
+        "201":
+          description: Карточка подтверждения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /public/splits/{public_token}:
+    parameters:
+      - $ref: "#/components/parameters/PublicToken"
+    get:
+      tags: [Разделение оплаты — участник]
+      operationId: getPublicSplit
+      summary: Страница сбора
+      description: |
+        То, что видит участник по ссылке `{FRONTEND_URL}/s/{public_token}`: что оплачиваем, сколько собрано,
+        какие доли свободны. Платёжных данных других участников нет.
+        Пока страница открыта, обновляем раз в 5 секунд.
+      security: []
+      responses:
+        "200":
+          description: Сбор глазами участника
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicSplit"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /public/splits/{public_token}/shares/{share_id}/payment:
+    parameters:
+      - $ref: "#/components/parameters/PublicToken"
+      - name: share_id
+        in: path
+        required: true
+        schema:
+          type: string
+          example: shr_3
+    post:
+      tags: [Разделение оплаты — участник]
+      operationId: payShare
+      summary: Оплатить свою долю
+      description: |
+        Кнопка «Оплатить» у доли. Бэкенд создаёт через MCP ЮKassa платёж только на эту долю и возвращает ссылку.
+        Нажатие и есть подтверждение участника — сумму он видит на странице.
+
+        - Работает для доли в статусе `free` и сбора в статусе `collecting`.
+        - Доля сразу становится `pending` и занята до `expires_at`. Не оплатил — снова `free`.
+        - Повтор с тем же `Idempotence-Key` вернёт тот же платёж.
+        - Если у доли нет имени, передайте `payer_name`, иначе `422`.
+      security: []
+      parameters:
+        - name: Idempotence-Key
+          in: header
+          required: true
+          description: Случайный UUID, который фронт генерирует при нажатии «Оплатить». Защищает от двойного платежа.
+          schema:
+            type: string
+            format: uuid
+            example: 0b8a3c2e-5f4d-4e1a-9c7b-2d6e8f1a3b5c
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayShareRequest"
+      responses:
+        "201":
+          description: Платёж создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/PaymentProviderError"
+
+components:
+  securitySchemes:
+    guestToken:
+      type: http
+      scheme: bearer
+      description: "`access_token` из `POST /auth/guest`. Действует 30 дней."
+
+  parameters:
+    MerchantId:
+      name: merchant_id
+      in: path
+      required: true
+      description: Идентификатор продавца — поле `id` в его конфиге.
+      schema:
+        type: string
+        pattern: "^[a-z0-9-]+$"
+        example: park-hotel
+    ChatId:
+      name: chat_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: cht_4Nm8Rt
+    ConfirmationId:
+      name: confirmation_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: cnf_3Kd9Xa
+    OrderId:
+      name: order_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: ord_7Kp3Zx
+    SplitId:
+      name: split_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: spl_Q4w7Rt
+    PublicToken:
+      name: public_token
+      in: path
+      required: true
+      description: Токен из публичной ссылки на сбор.
+      schema:
+        type: string
+        minLength: 10
+        example: k3P9vX2mQa
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      description: "`next_cursor` из предыдущего ответа."
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: Запрос не прошёл валидацию
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: validation_error
+            message: Нужно передать ровно одно поле — text или option_id
+    Unauthorized:
+      description: Нет токена или он истёк — создайте гостя заново
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: unauthorized
+            message: Сессия истекла
+    Forbidden:
+      description: Нет прав — например, сбором управляет только организатор
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: forbidden
+            message: Управлять сбором может только организатор
+    NotFound:
+      description: Не найдено
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: not_found
+            message: Заказ не найден
+    Conflict:
+      description: |
+        Действие сейчас невозможно. Коды:
+        - `agent_busy` — агент ещё отвечает на предыдущее сообщение;
+        - `confirmation_already_decided` — по карточке уже принято решение;
+        - `confirmation_expired` — карточка просрочена, агент подготовит новую;
+        - `wrong_order_status` — заказ в неподходящем статусе (уже оплачен, отменён);
+        - `not_cancellable` — заказ нельзя отменить по правилам продавца;
+        - `split_not_allowed` — эти позиции нельзя оплатить вскладчину;
+        - `wrong_split_status` — сбор в неподходящем статусе;
+        - `share_busy` — по доле уже идёт оплата;
+        - `share_paid` — доля уже оплачена.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: share_busy
+            message: Эту долю уже оплачивают, выберите другую
+    Unprocessable:
+      description: |
+        Данные корректны по формату, но не сходятся по смыслу. Коды:
+        - `amounts_mismatch` — сумма долей не равна сумме заказа;
+        - `deadline_invalid` — срок сбора слишком близко или позже начала услуги;
+        - `payer_name_required` — у доли нет имени, нужно передать `payer_name`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: amounts_mismatch
+            message: Сумма долей 8 500,00 ₽ не равна сумме заказа 9 000,00 ₽
+    TooManyRequests:
+      description: Слишком много запросов
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: rate_limited
+            message: Слишком много запросов, подождите немного
+    PaymentProviderError:
+      description: ЮKassa не ответила или вернула ошибку. Операция не выполнена, можно повторить.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            code: payment_provider_error
+            message: ЮKassa временно недоступна, попробуйте через минуту
+
+  schemas:
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+          description: Версия — короткий SHA коммита.
+          example: 1a2b3c4
+
+    Amount:
+      type: object
+      description: Сумма в формате API ЮKassa.
+      required: [value, currency]
+      properties:
+        value:
+          type: string
+          pattern: "^\\d+\\.\\d{2}$"
+          description: Сумма с двумя знаками после точки.
+          example: "3200.00"
+        currency:
+          type: string
+          enum: [RUB]
+          description: Валюта. На хакатоне только рубли.
+
+    AuthResponse:
+      type: object
+      required: [access_token, token_type, expires_at, guest]
+      properties:
+        access_token:
+          type: string
+          description: Хранить в `localStorage`, передавать в `Authorization`.
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_at:
+          type: string
+          format: date-time
+        guest:
+          $ref: "#/components/schemas/Me"
+
+    Me:
+      type: object
+      description: Профиль гостя. Агент заполняет его из диалога, чтобы не переспрашивать.
+      required: [id, preferences, created_at]
+      properties:
+        id:
+          type: string
+          example: gst_1Ab2Cd
+        name:
+          type: string
+          example: Артём
+        phone:
+          type: string
+          example: "+79990000000"
+        email:
+          type: string
+          format: email
+          description: Для чеков, когда они появятся в MCP.
+        room:
+          type: string
+          description: Номер комнаты, если гость живёт в отеле.
+          example: "214"
+        preferences:
+          $ref: "#/components/schemas/Preferences"
+        created_at:
+          type: string
+          format: date-time
+
+    Preferences:
+      type: object
+      required: [allergies]
+      properties:
+        allergies:
+          type: array
+          items:
+            type: string
+          example: [орехи]
+        notes:
+          type: string
+          description: Свободные заметки агента о госте.
+          example: Предпочитает вечернее время
+
+    UpdateMeRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 50
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        room:
+          type: string
+        preferences:
+          $ref: "#/components/schemas/Preferences"
+
+    MerchantRef:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          example: park-hotel
+        name:
+          type: string
+          example: Парк-отель (демо)
+
+    MerchantList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MerchantSummary"
+
+    MerchantSummary:
+      type: object
+      required: [id, name, short_description]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        short_description:
+          type: string
+        logo_url:
+          type: string
+          format: uri
+
+    Merchant:
+      type: object
+      required: [id, name, short_description, description, timezone, widget]
+      properties:
+        id:
+          type: string
+          example: park-hotel
+        name:
+          type: string
+          example: Парк-отель (демо)
+        short_description:
+          type: string
+          example: Ресторан, спа, прокат и беседки
+        description:
+          type: string
+          example: Загородный парк-отель. Закажем ужин в номер, запишем в спа, выдадим велосипеды, забронируем беседку.
+        logo_url:
+          type: string
+          format: uri
+        timezone:
+          type: string
+          example: Europe/Moscow
+        widget:
+          $ref: "#/components/schemas/WidgetSettings"
+      example:
+        id: park-hotel
+        name: Парк-отель (демо)
+        short_description: Ресторан, спа, прокат и беседки
+        description: Загородный парк-отель. Закажем ужин в номер, запишем в спа, выдадим велосипеды, забронируем беседку.
+        logo_url: https://demo.example.com/static/park-hotel/logo.png
+        timezone: Europe/Moscow
+        widget:
+          title: Консьерж парк-отеля
+          greeting: Здравствуйте! Подскажу с ужином, спа и прокатом.
+          primary_color: "#2e7d32"
+          position: right
+          quick_replies: [Ужин в номер, Записаться в спа, Беседка на компанию]
+
+    WidgetSettings:
+      type: object
+      description: Внешний вид виджета. Берётся из секции `widget` конфига продавца.
+      required: [title, greeting, primary_color, position, quick_replies]
+      properties:
+        title:
+          type: string
+          description: Заголовок окошка чата.
+        greeting:
+          type: string
+          description: Текст на кнопке-приглашении и в приветствии.
+        primary_color:
+          type: string
+          pattern: "^#[0-9a-fA-F]{6}$"
+          description: Основной цвет кнопок и шапки.
+          example: "#2e7d32"
+        position:
+          type: string
+          enum: [right, left]
+          description: В каком нижнем углу показывать кнопку чата.
+        quick_replies:
+          type: array
+          description: Подсказки-кнопки до первого сообщения. Нажатие отправляется как обычный `text`.
+          items:
+            type: string
+
+    OpenChatRequest:
+      type: object
+      required: [merchant_id]
+      properties:
+        merchant_id:
+          type: string
+          description: Продавец из атрибута `data-merchant` виджета.
+          example: park-hotel
+        page_url:
+          type: string
+          format: uri
+          description: Страница, с которой открыт чат. Агент учитывает её как контекст.
+          example: https://park-hotel.example/spa
+
+    Chat:
+      type: object
+      required: [id, merchant, status, created_at, last_message_at]
+      properties:
+        id:
+          type: string
+          example: cht_4Nm8Rt
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        status:
+          type: string
+          enum: [active, closed]
+        created_at:
+          type: string
+          format: date-time
+        last_message_at:
+          type: string
+          format: date-time
+        last_message_preview:
+          type: string
+          description: Начало последнего сообщения для списка чатов.
+
+    ChatWithMessages:
+      type: object
+      required: [chat, messages]
+      properties:
+        chat:
+          $ref: "#/components/schemas/Chat"
+        messages:
+          type: array
+          description: Последние сообщения, старые первыми. Более ранние — через `GET /chats/{chat_id}/messages`.
+          items:
+            $ref: "#/components/schemas/Message"
+
+    ChatList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Chat"
+        next_cursor:
+          type: string
+          nullable: true
+
+    SendMessageRequest:
+      type: object
+      description: Ровно одно из полей.
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          example: Хотим поужинать в номере, нас двое, к восьми
+        option_id:
+          type: string
+          description: Кнопка из блока `options` или карточки в блоке `products`.
+          example: opt_p1
+
+    MessageList:
+      type: object
+      required: [messages, has_more]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/Message"
+        has_more:
+          type: boolean
+          description: Есть ли ещё сообщения после последнего в списке (упёрлись в `limit`).
+
+    Message:
+      type: object
+      required: [id, chat_id, role, created_at, blocks]
+      properties:
+        id:
+          type: string
+          example: msg_102
+        chat_id:
+          type: string
+          example: cht_4Nm8Rt
+        role:
+          type: string
+          enum: [guest, agent]
+        created_at:
+          type: string
+          format: date-time
+        text:
+          type: string
+          description: Текст. Допустимы **жирный** и *курсив* в Markdown, остальное показываем как есть.
+        blocks:
+          type: array
+          description: Интерактивные элементы под текстом, рисуем по порядку.
+          items:
+            $ref: "#/components/schemas/MessageBlock"
+
+    MessageBlock:
+      description: Блок сообщения, тип в поле `type`.
+      oneOf:
+        - $ref: "#/components/schemas/OptionsBlock"
+        - $ref: "#/components/schemas/ProductsBlock"
+        - $ref: "#/components/schemas/ConfirmationBlock"
+        - $ref: "#/components/schemas/PaymentLinkBlock"
+        - $ref: "#/components/schemas/PaymentStatusBlock"
+        - $ref: "#/components/schemas/OrderBlock"
+        - $ref: "#/components/schemas/SplitBlock"
+      discriminator:
+        propertyName: type
+        mapping:
+          options: "#/components/schemas/OptionsBlock"
+          products: "#/components/schemas/ProductsBlock"
+          confirmation: "#/components/schemas/ConfirmationBlock"
+          payment_link: "#/components/schemas/PaymentLinkBlock"
+          payment_status: "#/components/schemas/PaymentStatusBlock"
+          order: "#/components/schemas/OrderBlock"
+          split: "#/components/schemas/SplitBlock"
+
+    OptionsBlock:
+      type: object
+      description: Кнопки вариантов. Нажатие — `POST /chats/{chat_id}/messages` с `option_id`.
+      required: [type, options]
+      properties:
+        type:
+          type: string
+          enum: [options]
+        options:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/Option"
+
+    Option:
+      type: object
+      required: [id, label]
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+          description: Текст на кнопке.
+        description:
+          type: string
+          description: Пояснение мелким шрифтом.
+        price:
+          $ref: "#/components/schemas/Amount"
+
+    ProductsBlock:
+      type: object
+      description: Карусель карточек товаров и услуг. Кнопка «Выбрать» на карточке отправляет её `option_id`.
+      required: [type, products]
+      properties:
+        type:
+          type: string
+          enum: [products]
+        products:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ProductCard"
+
+    ProductCard:
+      type: object
+      required: [product_id, title, price, option_id]
+      properties:
+        product_id:
+          type: string
+          example: dinner-for-two
+        title:
+          type: string
+          example: Сет «Ужин для двоих»
+        subtitle:
+          type: string
+          example: Салат, горячее и десерт
+        image_url:
+          type: string
+          format: uri
+        price:
+          $ref: "#/components/schemas/Amount"
+        price_note:
+          type: string
+          description: Пояснение к цене.
+          example: за час
+        availability_note:
+          type: string
+          description: Короткая подсказка о наличии.
+          example: осталось 2 места на 19:30
+        option_id:
+          type: string
+          example: opt_p1
+
+    ConfirmationBlock:
+      type: object
+      description: Карточка подтверждения с кнопками «Подтвердить» и «Отмена» — они вызывают `POST /confirmations/{confirmation_id}`.
+      required: [type, confirmation]
+      properties:
+        type:
+          type: string
+          enum: [confirmation]
+        confirmation:
+          $ref: "#/components/schemas/Confirmation"
+
+    PaymentLinkBlock:
+      type: object
+      description: Кнопка «Оплатить» — открывает `payment_url` в новой вкладке.
+      required: [type, payment_link]
+      properties:
+        type:
+          type: string
+          enum: [payment_link]
+        payment_link:
+          $ref: "#/components/schemas/PaymentLink"
+
+    PaymentStatusBlock:
+      type: object
+      description: Изменение статуса платежа.
+      required: [type, payment_id, status, amount]
+      properties:
+        type:
+          type: string
+          enum: [payment_status]
+        payment_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/PaymentStatus"
+        amount:
+          $ref: "#/components/schemas/Amount"
+
+    OrderBlock:
+      type: object
+      description: Карточка заказа со статусом. Нажатие открывает экран заказа.
+      required: [type, order]
+      properties:
+        type:
+          type: string
+          enum: [order]
+        order:
+          $ref: "#/components/schemas/OrderSummary"
+
+    SplitBlock:
+      type: object
+      description: Прогресс сбора долей с кнопкой «Поделиться ссылкой» (`public_url`).
+      required: [type, split]
+      properties:
+        type:
+          type: string
+          enum: [split]
+        split:
+          $ref: "#/components/schemas/SplitSummary"
+
+    ConfirmationAction:
+      type: string
+      enum: [create_payment, create_invoice, cancel_order, recurring_charge, create_split, cover_split, cancel_split]
+      description: |
+        Что произойдёт после `approve`:
+        - `create_payment` — разовый платёж и ссылка на оплату;
+        - `create_invoice` — счёт с корзиной и сроком действия;
+        - `cancel_order` — отмена заказа и возврат денег;
+        - `recurring_charge` — списание по сохранённому способу оплаты (подписка);
+        - `create_split` — запуск сбора долей;
+        - `cover_split` — организатор доплачивает свободные доли;
+        - `cancel_split` — отмена сбора и возврат оплаченных долей.
+
+    Confirmation:
+      type: object
+      description: Карточка подтверждения операции с деньгами. Суммы зафиксированы и не меняются.
+      required: [id, status, action, title, merchant, total, expires_at]
+      properties:
+        id:
+          type: string
+          example: cnf_3Kd9Xa
+        status:
+          type: string
+          enum: [pending, approved, rejected, expired]
+          description: "`pending` — ждём решения, `approved` — выполнено, `rejected` — отклонено, `expired` — просрочено."
+        action:
+          $ref: "#/components/schemas/ConfirmationAction"
+        title:
+          type: string
+          description: Заголовок карточки.
+          example: Ужин в номер 214 к 20:00
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        items:
+          type: array
+          description: Состав. Цены — из расчёта по каталогу продавца, а не из ответа модели.
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        total:
+          $ref: "#/components/schemas/Amount"
+        order_id:
+          type: string
+        split_id:
+          type: string
+        chat_id:
+          type: string
+          description: Чат, в котором показана карточка. Пусто, если карточка создана с экрана заказа.
+        warnings:
+          type: array
+          description: Что важно показать перед подтверждением.
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    ConfirmationDecision:
+      type: object
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, reject]
+
+    ConfirmationResult:
+      type: object
+      required: [confirmation, messages]
+      properties:
+        confirmation:
+          $ref: "#/components/schemas/Confirmation"
+        payment_link:
+          $ref: "#/components/schemas/PaymentLink"
+        order:
+          $ref: "#/components/schemas/OrderSummary"
+        messages:
+          type: array
+          description: Новые сообщения агента в чате.
+          items:
+            $ref: "#/components/schemas/Message"
+
+    OrderStatus:
+      type: string
+      enum: [awaiting_confirmation, awaiting_payment, collecting, paid, completed, canceled]
+      description: |
+        - `awaiting_confirmation` — гость ещё не подтвердил карточку;
+        - `awaiting_payment` — ждём оплату по ссылке;
+        - `collecting` — идёт сбор долей;
+        - `paid` — оплачен;
+        - `completed` — услуга оказана;
+        - `canceled` — отменён, возвраты — в `refunds`.
+
+    OrderSummary:
+      type: object
+      required: [id, number, merchant, status, title, total, created_at]
+      properties:
+        id:
+          type: string
+          example: ord_7Kp3Zx
+        number:
+          type: string
+          description: Номер для человека.
+          example: PH-1042
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        title:
+          type: string
+          example: Ужин в номер 214 к 20:00
+        total:
+          $ref: "#/components/schemas/Amount"
+        starts_at:
+          type: string
+          format: date-time
+          description: Когда услуга или доставка.
+        created_at:
+          type: string
+          format: date-time
+
+    Order:
+      type: object
+      required: [id, number, merchant, status, title, items, total, paid_amount, refunded_amount, payments, refunds, can_cancel, can_split, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        number:
+          type: string
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        title:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        delivery:
+          $ref: "#/components/schemas/Delivery"
+        total:
+          $ref: "#/components/schemas/Amount"
+        paid_amount:
+          $ref: "#/components/schemas/Amount"
+        refunded_amount:
+          $ref: "#/components/schemas/Amount"
+        payments:
+          type: array
+          items:
+            $ref: "#/components/schemas/Payment"
+        refunds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Refund"
+        split_id:
+          type: string
+          description: Если заказ оплачивается вскладчину.
+        chat_id:
+          type: string
+          description: Чат, в котором оформлен заказ.
+        can_cancel:
+          type: boolean
+          description: Показывать ли кнопку «Отменить».
+        can_split:
+          type: boolean
+          description: Показывать ли кнопку «Разделить оплату».
+        starts_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      example:
+        id: ord_7Kp3Zx
+        number: PH-1042
+        merchant: { id: park-hotel, name: Парк-отель (демо) }
+        status: paid
+        title: Ужин в номер 214 к 20:00
+        items:
+          - product_id: dinner-for-two
+            title: Сет «Ужин для двоих»
+            quantity: 1
+            unit_price: { value: "3200.00", currency: RUB }
+            amount: { value: "3200.00", currency: RUB }
+          - product_id: wine-bottle
+            variant_id: wine-red
+            title: Вино красное сухое, 0,75 л
+            quantity: 1
+            unit_price: { value: "1800.00", currency: RUB }
+            amount: { value: "1800.00", currency: RUB }
+        delivery:
+          room: "214"
+          deliver_at: "2026-12-05T20:00:00+03:00"
+        total: { value: "5000.00", currency: RUB }
+        paid_amount: { value: "5000.00", currency: RUB }
+        refunded_amount: { value: "0.00", currency: RUB }
+        payments:
+          - id: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+            order_id: ord_7Kp3Zx
+            kind: invoice
+            status: succeeded
+            amount: { value: "5000.00", currency: RUB }
+            method: bank_card
+            created_at: "2026-12-05T17:04:30+03:00"
+            paid_at: "2026-12-05T17:06:31+03:00"
+        refunds: []
+        chat_id: cht_4Nm8Rt
+        can_cancel: true
+        can_split: false
+        starts_at: "2026-12-05T20:00:00+03:00"
+        created_at: "2026-12-05T17:04:30+03:00"
+        updated_at: "2026-12-05T17:06:31+03:00"
+
+    OrderItem:
+      type: object
+      required: [product_id, title, quantity, unit_price, amount]
+      properties:
+        product_id:
+          type: string
+        variant_id:
+          type: string
+        title:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        starts_at:
+          type: string
+          format: date-time
+          description: Для услуг и аренды — начало.
+        ends_at:
+          type: string
+          format: date-time
+        unit_price:
+          $ref: "#/components/schemas/Amount"
+        amount:
+          $ref: "#/components/schemas/Amount"
+
+    Delivery:
+      type: object
+      properties:
+        room:
+          type: string
+          example: "214"
+        deliver_at:
+          type: string
+          format: date-time
+        address:
+          type: string
+
+    CancelOrderRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          example: Планы поменялись
+
+    OrderList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderSummary"
+        next_cursor:
+          type: string
+          nullable: true
+
+    PaymentStatus:
+      type: string
+      enum: [pending, waiting_for_capture, succeeded, canceled]
+      description: |
+        Статус платежа в ЮKassa:
+        - `pending` — ждём оплату;
+        - `waiting_for_capture` — оплачен, ждёт подтверждения списания;
+        - `succeeded` — оплачен;
+        - `canceled` — отменён или истёк.
+
+    Payment:
+      type: object
+      required: [id, order_id, kind, status, amount, created_at]
+      properties:
+        id:
+          type: string
+          description: id платежа или счёта в ЮKassa.
+        order_id:
+          type: string
+        kind:
+          type: string
+          enum: [payment, invoice, split_share, split_cover, recurring]
+          description: |
+            - `payment` — разовый платёж;
+            - `invoice` — счёт с корзиной;
+            - `split_share` — доля участника в сборе;
+            - `split_cover` — доплата организатора за свободные доли;
+            - `recurring` — списание по подписке.
+        status:
+          $ref: "#/components/schemas/PaymentStatus"
+        amount:
+          $ref: "#/components/schemas/Amount"
+        payment_url:
+          type: string
+          format: uri
+          description: Есть, пока платёж ждёт оплаты.
+        expires_at:
+          type: string
+          format: date-time
+        method:
+          type: string
+          description: Способ оплаты из ЮKassa, например `bank_card` или `sbp`.
+        created_at:
+          type: string
+          format: date-time
+        paid_at:
+          type: string
+          format: date-time
+
+    PaymentLink:
+      type: object
+      required: [payment_id, payment_url, amount, expires_at]
+      properties:
+        payment_id:
+          type: string
+          example: 2f1c9a6e-000f-5000-9000-1b2c3d4e5f60
+        payment_url:
+          type: string
+          format: uri
+          description: Страница оплаты ЮKassa.
+        amount:
+          $ref: "#/components/schemas/Amount"
+        expires_at:
+          type: string
+          format: date-time
+          description: До какого времени ссылка работает.
+
+    Refund:
+      type: object
+      required: [id, payment_id, status, amount, created_at]
+      properties:
+        id:
+          type: string
+          description: id возврата в ЮKassa.
+        payment_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, succeeded, canceled]
+        amount:
+          $ref: "#/components/schemas/Amount"
+        reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    SplitStatus:
+      type: string
+      enum: [awaiting_confirmation, collecting, completed, expired, canceling, canceled]
+      description: |
+        - `awaiting_confirmation` — ждёт подтверждения организатора;
+        - `collecting` — идёт сбор, ссылка работает;
+        - `completed` — все доли оплачены или доплачены, заказ оплачен;
+        - `expired` — срок вышел, ждём решения организатора: доплатить или отменить;
+        - `canceling` — отменён, идут возвраты;
+        - `canceled` — отменён, возвраты оформлены.
+
+    ShareStatus:
+      type: string
+      enum: [free, pending, paid, covered, refunded, canceled]
+      description: |
+        - `free` — ждёт плательщика;
+        - `pending` — платёж создан, доля занята;
+        - `paid` — оплачена участником;
+        - `covered` — за участника доплатил организатор;
+        - `refunded` — оплата возвращена;
+        - `canceled` — сбор отменён, доля не оплачивалась.
+
+    ParticipantInput:
+      type: object
+      description: Участник. Имя можно не указывать — участник введёт его при оплате.
+      properties:
+        name:
+          type: string
+          maxLength: 50
+        amount:
+          $ref: "#/components/schemas/Amount"
+
+    CreateSplitRequest:
+      type: object
+      required: [order_id, mode, participants, deadline]
+      properties:
+        order_id:
+          type: string
+          example: ord_2Vb6Ty
+        mode:
+          type: string
+          enum: [equal, custom]
+          description: "`equal` — поровну, `custom` — у каждого своя сумма."
+        participants:
+          type: array
+          minItems: 2
+          maxItems: 20
+          description: Первый — организатор.
+          items:
+            $ref: "#/components/schemas/ParticipantInput"
+        deadline:
+          type: string
+          format: date-time
+          description: До какого времени собираем доли.
+
+    SplitSummary:
+      type: object
+      required: [id, status, title, total, collected, shares_total, shares_paid, deadline]
+      properties:
+        id:
+          type: string
+          example: spl_Q4w7Rt
+        status:
+          $ref: "#/components/schemas/SplitStatus"
+        title:
+          type: string
+          example: Беседка с мангалом, сб 14:00–18:00
+        public_url:
+          type: string
+          format: uri
+          description: Ссылка для компании. Появляется после подтверждения.
+          example: https://demo.example.com/s/k3P9vX2mQa
+        total:
+          $ref: "#/components/schemas/Amount"
+        collected:
+          $ref: "#/components/schemas/Amount"
+        shares_total:
+          type: integer
+          example: 6
+        shares_paid:
+          type: integer
+          example: 5
+        deadline:
+          type: string
+          format: date-time
+
+    Split:
+      type: object
+      description: Сбор глазами организатора.
+      required: [id, order_id, status, title, merchant, total, collected, remaining, mode, deadline, created_at, shares]
+      properties:
+        id:
+          type: string
+        order_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/SplitStatus"
+        title:
+          type: string
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        total:
+          $ref: "#/components/schemas/Amount"
+        collected:
+          $ref: "#/components/schemas/Amount"
+        remaining:
+          $ref: "#/components/schemas/Amount"
+        mode:
+          type: string
+          enum: [equal, custom]
+        public_url:
+          type: string
+          format: uri
+        confirmation_id:
+          type: string
+          description: Карточка, которую нужно подтвердить, пока статус `awaiting_confirmation`.
+        deadline:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        shares:
+          type: array
+          items:
+            $ref: "#/components/schemas/Share"
+      example:
+        id: spl_Q4w7Rt
+        order_id: ord_2Vb6Ty
+        status: collecting
+        title: Беседка с мангалом, сб 14:00–18:00
+        merchant: { id: park-hotel, name: Парк-отель (демо) }
+        total: { value: "6000.00", currency: RUB }
+        collected: { value: "5000.00", currency: RUB }
+        remaining: { value: "1000.00", currency: RUB }
+        mode: equal
+        public_url: https://demo.example.com/s/k3P9vX2mQa
+        deadline: "2026-12-11T20:00:00+03:00"
+        created_at: "2026-12-05T18:12:00+03:00"
+        shares:
+          - { id: shr_1, name: Артём, amount: { value: "1000.00", currency: RUB }, status: paid, is_organizer: true, paid_at: "2026-12-05T18:15:00+03:00" }
+          - { id: shr_2, name: Маша, amount: { value: "1000.00", currency: RUB }, status: paid, is_organizer: false, paid_at: "2026-12-05T18:40:00+03:00" }
+          - { id: shr_3, name: Олег, amount: { value: "1000.00", currency: RUB }, status: free, is_organizer: false }
+          - { id: shr_4, name: Дима, amount: { value: "1000.00", currency: RUB }, status: paid, is_organizer: false, paid_at: "2026-12-05T19:02:00+03:00" }
+          - { id: shr_5, name: Лена, amount: { value: "1000.00", currency: RUB }, status: paid, is_organizer: false, paid_at: "2026-12-05T19:20:00+03:00" }
+          - { id: shr_6, name: Вика, amount: { value: "1000.00", currency: RUB }, status: paid, is_organizer: false, paid_at: "2026-12-05T19:31:00+03:00" }
+
+    Share:
+      type: object
+      required: [id, amount, status, is_organizer]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Пусто, пока доля свободна и имя не задано.
+        amount:
+          $ref: "#/components/schemas/Amount"
+        status:
+          $ref: "#/components/schemas/ShareStatus"
+        is_organizer:
+          type: boolean
+        paid_at:
+          type: string
+          format: date-time
+
+    PublicSplit:
+      type: object
+      description: Сбор глазами участника. Без платёжных данных.
+      required: [title, merchant, status, items, total, collected, organizer_name, deadline, shares]
+      properties:
+        title:
+          type: string
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        status:
+          $ref: "#/components/schemas/SplitStatus"
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OrderItem"
+        total:
+          $ref: "#/components/schemas/Amount"
+        collected:
+          $ref: "#/components/schemas/Amount"
+        organizer_name:
+          type: string
+          description: Кто собирает деньги.
+        deadline:
+          type: string
+          format: date-time
+        shares:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicShare"
+      example:
+        title: Беседка с мангалом, сб 14:00–18:00
+        merchant: { id: park-hotel, name: Парк-отель (демо) }
+        status: collecting
+        items:
+          - product_id: gazebo
+            title: Беседка с мангалом до 10 человек, 4 часа
+            quantity: 1
+            starts_at: "2026-12-12T14:00:00+03:00"
+            ends_at: "2026-12-12T18:00:00+03:00"
+            unit_price: { value: "6000.00", currency: RUB }
+            amount: { value: "6000.00", currency: RUB }
+        total: { value: "6000.00", currency: RUB }
+        collected: { value: "5000.00", currency: RUB }
+        organizer_name: Артём
+        deadline: "2026-12-11T20:00:00+03:00"
+        shares:
+          - { id: shr_1, name: Артём, amount: { value: "1000.00", currency: RUB }, status: paid }
+          - { id: shr_2, name: Маша, amount: { value: "1000.00", currency: RUB }, status: paid }
+          - { id: shr_3, name: Олег, amount: { value: "1000.00", currency: RUB }, status: free }
+          - { id: shr_4, name: Дима, amount: { value: "1000.00", currency: RUB }, status: paid }
+          - { id: shr_5, name: Лена, amount: { value: "1000.00", currency: RUB }, status: paid }
+          - { id: shr_6, name: Вика, amount: { value: "1000.00", currency: RUB }, status: paid }
+
+    PublicShare:
+      type: object
+      required: [id, amount, status]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        amount:
+          $ref: "#/components/schemas/Amount"
+        status:
+          $ref: "#/components/schemas/ShareStatus"
+
+    PayShareRequest:
+      type: object
+      properties:
+        payer_name:
+          type: string
+          maxLength: 50
+          description: Имя плательщика. Обязательно, если у доли нет имени.
+          example: Олег
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: Код ошибки для логики фронта.
+        message:
+          type: string
+          description: Текст для гостя, на русском.
