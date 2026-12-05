@@ -24,7 +24,6 @@ receipt:
   payment_subject: service
   payment_mode: full_payment
   products:
-    wine-bottle: {payment_subject: commodity}
     tea-ceremony-plus: {payment_subject: commodity}
 
 widget:
