@@ -1,0 +1,54 @@
+# Демо-стенд: бэкенд из GHCR + Caddy с автоматическим HTTPS + стенд каталога.
+# На сервере: репозиторий в /opt/kassir-agent, этот каталог — DEPLOY_PATH=/opt/kassir-agent/deploy.
+# CD выполняет здесь: docker compose pull && docker compose up -d --remove-orphans
+name: kassir
+
+services:
+  backend:
+    image: ${KASSIR_IMAGE:-ghcr.io/crows-from-hse/kassir-agent:latest}
+    restart: unless-stopped
+    env_file: ../.env          # секреты приложения лежат только на сервере
+    environment:
+      PUBLIC_BASE_URL: https://${DOMAIN:?укажите DOMAIN в deploy/.env}
+      FRONTEND_URL: https://${DOMAIN}
+      CATALOG_BASE_URL: ${CATALOG_BASE_URL:-http://catalog:8030/catalog/v1}
+      MCP_BIND_INTERFACE: ""   # на сервере в России обход VPN не нужен
+    volumes:
+      - kassir-data:/data
+    depends_on:
+      catalog:
+        condition: service_started
+
+  catalog:
+    # Стенд Catalog API из kassir-demo-api со своими зависимостями (requirements.txt).
+    build:
+      context: ../kassir-demo-api
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        WORKDIR /app
+        COPY requirements.txt .
+        RUN pip install --no-cache-dir -r requirements.txt tzdata
+        COPY app ./app
+        CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8030"]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../frontend/dist:/srv/frontend:ro   # собранный фронт и widget.js (bun run build:all)
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - backend
+
+volumes:
+  kassir-data:
+  caddy-data:
+  caddy-config:

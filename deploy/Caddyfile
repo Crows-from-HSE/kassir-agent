@@ -1,0 +1,14 @@
+# HTTPS-сертификат Caddy получает сам (Let's Encrypt), нужен только DNS-домен на сервер.
+{$DOMAIN} {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
+	}
+}
