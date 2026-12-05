@@ -50,7 +50,7 @@ export function ChatPage() {
       <AgentChat
         merchantId={merchantId}
         pageUrl={typeof window === "undefined" ? undefined : window.location.href}
-        className="h-[36rem]"
+        height="page"
         onOpenOrder={() => navigate(routes.orders)}
       />
     </Page>

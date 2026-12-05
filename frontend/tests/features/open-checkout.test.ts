@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isSafeCheckoutUrl } from "@/features/open-checkout";
+import { isSafeCheckoutUrl, openCheckout } from "@/features/open-checkout";
 
 describe("isSafeCheckoutUrl", () => {
   test("http и https разрешены", () => {
@@ -15,5 +15,40 @@ describe("isSafeCheckoutUrl", () => {
   test("мусор не проходит", () => {
     expect(isSafeCheckoutUrl("not a url")).toBe(false);
     expect(isSafeCheckoutUrl("")).toBe(false);
+  });
+});
+
+describe("openCheckout", () => {
+  test("небезопасный URL не открывается вообще", () => {
+    let opened = 0;
+    const result = openCheckout("javascript:alert(1)", {
+      opener: () => {
+        opened += 1;
+      },
+    });
+
+    expect(result).toBe(false);
+    expect(opened).toBe(0);
+  });
+
+  test("возвращает true, если opener сообщил об успехе", () => {
+    const urls: string[] = [];
+    const result = openCheckout("https://yookassa.ru/checkout/abc", {
+      opener: (url) => {
+        urls.push(url);
+        return true;
+      },
+    });
+
+    expect(result).toBe(true);
+    expect(urls).toEqual(["https://yookassa.ru/checkout/abc"]);
+  });
+
+  test("попап-блокировщик (opener вернул false) — это false, а не успех", () => {
+    const result = openCheckout("https://yookassa.ru/checkout/abc", {
+      opener: () => false,
+    });
+
+    expect(result).toBe(false);
   });
 });

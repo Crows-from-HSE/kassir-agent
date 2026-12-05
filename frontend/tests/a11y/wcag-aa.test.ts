@@ -93,6 +93,36 @@ describe("Покрытие матрицы контраста", () => {
   });
 });
 
+/**
+ * Регрессия §7.1: регулярка находила только блок `:root, :host`, поэтому
+ * `dark` был копией `light`, и все «тёмные» проверки AA считали светлую палитру.
+ */
+describe("Палитра тёмной темы", () => {
+  test("парсится отдельно от светлой и отличается от неё", () => {
+    const { light, dark } = loadPalettes();
+
+    const changed = [...dark.entries()].filter(([token, value]) => light.get(token) !== value);
+
+    expect(changed.length, "тёмная палитра не должна дублировать светлую").toBeGreaterThan(0);
+    expect(dark.get("--k-bg-canvas")).not.toBe(light.get("--k-bg-canvas"));
+    expect(dark.get("--k-text-primary")).not.toBe(light.get("--k-text-primary"));
+  });
+
+  test("системная тёмная тема совпадает с явным переключателем", () => {
+    const { dark, darkFromMedia } = loadPalettes();
+    const fromMedia = [...darkFromMedia.entries()].filter(
+      ([token, value]) => dark.get(token) !== value,
+    );
+
+    expect(fromMedia, `расхождения: ${fromMedia.map(([token]) => token).join(", ")}`).toEqual([]);
+  });
+
+  test("тёмная палитра объявляет те же токены, что и светлая", () => {
+    const { light, dark } = loadPalettes();
+    expect([...dark.keys()].toSorted()).toEqual([...light.keys()].toSorted());
+  });
+});
+
 describe.each(["light", "dark"] as const)("WCAG 2.0 AA · %s тема", (scheme) => {
   const palette = loadPalettes()[scheme];
 

@@ -1,9 +1,9 @@
 import { AlertTriangle, Check, Copy, ExternalLink, ShoppingBag, Users, X } from "lucide-react";
 import { useState } from "react";
 import {
-  assertNever,
   type ConfirmationAction,
   type ConfirmationBlock,
+  type ConfirmationStatus,
   type MessageBlock,
   type OptionsBlock,
   type OrderBlock,
@@ -12,13 +12,13 @@ import {
   type ProductsBlock,
   type SplitBlock,
 } from "@/entities/chat";
-import { ORDER_STATUS_META } from "@/entities/order";
-import { PAYMENT_STATUS_META } from "@/entities/payment";
-import { SPLIT_STATUS_META } from "@/entities/split";
+import { getOrderStatusMeta } from "@/entities/order";
+import { getPaymentStatusMeta } from "@/entities/payment";
+import { getSplitStatusMeta } from "@/entities/split";
 import { openCheckout } from "@/features/open-checkout";
 import { shareSplitLink } from "@/features/share-split";
-import { formatDeadline } from "@/shared/lib";
-import { Button, Card, Money, StatusBadge } from "@/shared/ui";
+import { formatDeadline, safeHref } from "@/shared/lib";
+import { Button, Card, Money, StatusBadge, type StatusTone } from "@/shared/ui";
 
 const CONFIRMATION_LABELS: Record<ConfirmationAction, { title: string; approve: string }> = {
   create_payment: { title: "Оплата", approve: "Подтвердить и оплатить" },
@@ -37,6 +37,43 @@ const CONFIRMATION_STATUS_LABELS = {
   rejected: { label: "Отклонено", tone: "neutral" },
   expired: { label: "Срок истёк", tone: "danger" },
 } as const;
+
+/**
+ * Новые значения enum от бэкенда не должны приводить к белому экрану:
+ * `undefined.title` в рендере = `TypeError` и размонтирование всего чата.
+ */
+const UNKNOWN_CONFIRMATION = { title: "Подтверждение", approve: "Подтвердить" };
+
+const confirmationLabel = (action: ConfirmationAction): { title: string; approve: string } =>
+  CONFIRMATION_LABELS[action] ?? UNKNOWN_CONFIRMATION;
+
+const confirmationStatusLabel = (status: ConfirmationStatus): { label: string; tone: StatusTone } =>
+  CONFIRMATION_STATUS_LABELS[status] ?? { label: status, tone: "neutral" };
+
+/**
+ * Заглушка вместо `assertNever`: если бэкенд добавил 8-й тип блока,
+ * гость увидит спокойную карточку, а не белый экран (§4.1).
+ * `block: never` в сигнатуре сохраняет проверку полноты switch на компиляции.
+ */
+function unknownBlockType(block: never): string {
+  const value = (block as { readonly type?: unknown }).type;
+  return typeof value === "string" ? value : "";
+}
+
+function UnknownBlock({ type }: { readonly type: string }) {
+  return (
+    <Card className="flex items-start gap-2 p-3.5">
+      <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted" />
+      <div className="min-w-0">
+        <p className="text-sm font-medium break-words text-ink">Новый блок от консьержа</p>
+        <p className="mt-0.5 text-xs break-words text-muted">
+          Обновите страницу, чтобы увидеть содержимое
+          {type ? ` (тип «${type}»)` : ""}.
+        </p>
+      </div>
+    </Card>
+  );
+}
 
 export interface BlockRendererProps {
   readonly block: MessageBlock;
@@ -80,7 +117,7 @@ export function BlockRenderer({
     case "split":
       return <SplitView block={block} timeZone={timeZone} />;
     default:
-      return assertNever(block);
+      return <UnknownBlock type={unknownBlockType(block)} />;
   }
 }
 
@@ -130,43 +167,49 @@ function ProductsView({
 }) {
   return (
     <div className="grid gap-2.5 sm:grid-cols-2">
-      {block.products.map((product) => (
-        <Card key={product.product_id} className="flex flex-col justify-between gap-3 p-3.5">
-          <div className="space-y-1.5">
-            {product.image_url ? (
-              <img
-                src={product.image_url}
-                alt={product.title}
-                loading="lazy"
-                className="h-28 w-full rounded-md object-cover"
-              />
-            ) : null}
-            <p className="text-sm font-semibold text-ink">{product.title}</p>
-            {product.subtitle ? <p className="text-xs text-secondary">{product.subtitle}</p> : null}
-            {product.availability_note ? (
-              <p className="text-xs text-muted">{product.availability_note}</p>
-            ) : null}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-1">
-            <div className="min-w-0">
-              <Money amount={product.price} strong className="text-sm text-ink" />
-              {product.price_note ? (
-                <span className="ml-1 text-xs text-muted">{product.price_note}</span>
+      {block.products.map((product) => {
+        const imageSrc = safeHref(product.image_url);
+        return (
+          <Card key={product.product_id} className="flex flex-col justify-between gap-3 p-3.5">
+            <div className="space-y-1.5">
+              {imageSrc ? (
+                <img
+                  src={imageSrc}
+                  alt={product.title}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  className="h-28 w-full rounded-md object-cover"
+                />
+              ) : null}
+              <p className="text-sm font-semibold break-words text-ink">{product.title}</p>
+              {product.subtitle ? (
+                <p className="text-xs break-words text-secondary">{product.subtitle}</p>
+              ) : null}
+              {product.availability_note ? (
+                <p className="text-xs text-muted">{product.availability_note}</p>
               ) : null}
             </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="min-h-11 shrink-0 px-4"
-              disabled={disabled}
-              onClick={() => onSelectOption(product.option_id)}
-            >
-              Выбрать
-            </Button>
-          </div>
-        </Card>
-      ))}
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="min-w-0">
+                <Money amount={product.price} strong className="text-sm text-ink" />
+                {product.price_note ? (
+                  <span className="ml-1 text-xs text-muted">{product.price_note}</span>
+                ) : null}
+              </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="min-h-11 shrink-0 px-4"
+                disabled={disabled}
+                onClick={() => onSelectOption(product.option_id)}
+              >
+                Выбрать
+              </Button>
+            </div>
+          </Card>
+        );
+      })}
     </div>
   );
 }
@@ -183,8 +226,8 @@ function ConfirmationView({
   onDecide: (confirmationId: string, decision: "approve" | "reject") => void;
 }) {
   const { confirmation } = block;
-  const actionMeta = CONFIRMATION_LABELS[confirmation.action];
-  const statusMeta = CONFIRMATION_STATUS_LABELS[confirmation.status];
+  const actionMeta = confirmationLabel(confirmation.action);
+  const statusMeta = confirmationStatusLabel(confirmation.status);
   const isPending = confirmation.status === "pending";
 
   return (
@@ -192,7 +235,7 @@ function ConfirmationView({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs font-medium text-muted">{actionMeta.title}</p>
-          <p className="mt-0.5 text-sm font-semibold text-ink">{confirmation.title}</p>
+          <p className="mt-0.5 text-sm font-semibold break-words text-ink">{confirmation.title}</p>
         </div>
         <StatusBadge tone={statusMeta.tone}>{statusMeta.label}</StatusBadge>
       </div>
@@ -219,7 +262,7 @@ function ConfirmationView({
           {confirmation.warnings.map((warning) => (
             <p key={warning} className="flex items-start gap-1.5">
               <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-              <span>{warning}</span>
+              <span className="min-w-0 break-words">{warning}</span>
             </p>
           ))}
         </div>
@@ -264,11 +307,12 @@ function ConfirmationView({
 
 function PaymentLinkView({ block, timeZone }: { block: PaymentLinkBlock; timeZone?: string }) {
   const { payment_link: link } = block;
+  const safeUrl = safeHref(link.payment_url);
   const [blockedNotice, setBlockedNotice] = useState(false);
 
   const handleOpen = () => {
-    const opened = openCheckout(link.payment_url);
-    if (!opened) setBlockedNotice(true);
+    if (!safeUrl) return;
+    setBlockedNotice(!openCheckout(safeUrl));
   };
 
   return (
@@ -281,36 +325,53 @@ function PaymentLinkView({ block, timeZone }: { block: PaymentLinkBlock; timeZon
         <p className="text-xs text-muted">{formatDeadline(link.expires_at, timeZone)}</p>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="md"
-          className="min-h-11 flex-1"
-          leading={<ExternalLink aria-hidden="true" className="size-4" />}
-          onClick={handleOpen}
-        >
-          Оплатить
-        </Button>
-        <a
-          href={link.payment_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-h-11 items-center rounded-pill px-3 text-xs font-medium text-link hover:underline"
-        >
-          Открыть ссылку
-        </a>
-      </div>
+      {safeUrl ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="md"
+              className="min-h-11 flex-1"
+              leading={<ExternalLink aria-hidden="true" className="size-4" />}
+              onClick={handleOpen}
+            >
+              Оплатить
+            </Button>
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-11 items-center rounded-pill px-3 text-xs font-medium break-all text-link hover:underline"
+            >
+              Открыть ссылку
+            </a>
+          </div>
 
-      {blockedNotice ? (
-        <output className="block text-xs text-secondary">
-          Браузер заблокировал новую вкладку — нажмите «Открыть ссылку» выше.
-        </output>
-      ) : null}
+          {blockedNotice ? (
+            <p className="text-xs break-words text-secondary">
+              Браузер заблокировал новую вкладку — нажмите{" "}
+              <a
+                href={safeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium break-all text-link hover:underline"
+              >
+                «Перейти к оплате»
+              </a>
+              .
+            </p>
+          ) : null}
+        </>
+      ) : (
+        <p role="alert" className="text-xs break-words text-danger">
+          Сервис вернул небезопасную ссылку на оплату — перейдите в чат и запросите новую.
+        </p>
+      )}
     </Card>
   );
 }
 
 function PaymentStatusView({ block }: { block: PaymentStatusBlock }) {
-  const meta = PAYMENT_STATUS_META[block.status];
+  const meta = getPaymentStatusMeta(block.status);
 
   return (
     <Card className="flex items-center justify-between gap-3 p-3.5">
@@ -331,7 +392,7 @@ function OrderView({
   onOpenOrder?: (orderId: string) => void;
 }) {
   const { order } = block;
-  const meta = ORDER_STATUS_META[order.status];
+  const meta = getOrderStatusMeta(order.status);
 
   return (
     <Card className="space-y-2.5 p-3.5">
@@ -341,7 +402,7 @@ function OrderView({
             <ShoppingBag aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
             Заказ {order.number}
           </p>
-          <p className="mt-0.5 text-sm font-semibold text-ink">{order.title}</p>
+          <p className="mt-0.5 text-sm font-semibold break-words text-ink">{order.title}</p>
         </div>
         <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
       </div>
@@ -365,12 +426,13 @@ function OrderView({
 
 function SplitView({ block, timeZone }: { block: SplitBlock; timeZone?: string }) {
   const { split } = block;
-  const meta = SPLIT_STATUS_META[split.status];
+  const meta = getSplitStatusMeta(split.status);
+  const publicUrl = safeHref(split.public_url);
   const [copied, setCopied] = useState(false);
 
   const handleShare = async () => {
-    if (!split.public_url) return;
-    const outcome = await shareSplitLink(split.public_url, split.title);
+    if (!publicUrl) return;
+    const outcome = await shareSplitLink(publicUrl, split.title);
     if (outcome !== "unavailable") {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -388,7 +450,7 @@ function SplitView({ block, timeZone }: { block: SplitBlock; timeZone?: string }
             <Users aria-hidden="true" className="mr-1 inline size-3.5 align-text-bottom" />
             Оплата вскладчину
           </p>
-          <p className="mt-0.5 text-sm font-semibold text-ink">{split.title}</p>
+          <p className="mt-0.5 text-sm font-semibold break-words text-ink">{split.title}</p>
         </div>
         <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
       </div>
@@ -412,7 +474,7 @@ function SplitView({ block, timeZone }: { block: SplitBlock; timeZone?: string }
         <p className="text-xs text-muted">{formatDeadline(split.deadline, timeZone)}</p>
       </div>
 
-      {split.public_url ? (
+      {publicUrl ? (
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
@@ -430,10 +492,10 @@ function SplitView({ block, timeZone }: { block: SplitBlock; timeZone?: string }
             {copied ? "Ссылка скопирована" : "Поделиться ссылкой"}
           </Button>
           <a
-            href={split.public_url}
+            href={publicUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-11 items-center rounded-pill px-3 text-xs font-medium text-link hover:underline"
+            className="inline-flex min-h-11 items-center rounded-pill px-3 text-xs font-medium break-all text-link hover:underline"
           >
             Открыть сбор
           </a>

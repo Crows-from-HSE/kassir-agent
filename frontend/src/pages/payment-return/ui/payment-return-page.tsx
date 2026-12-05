@@ -1,6 +1,6 @@
 import { ArrowLeft, CheckCircle2, Clock, XCircle } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
-import { isPaymentSettled, PAYMENT_STATUS_META, usePaymentQuery } from "@/entities/payment";
+import { getPaymentStatusMeta, isPaymentSettled, usePaymentQuery } from "@/entities/payment";
 import { ThemeToggle } from "@/features/toggle-theme";
 import { ApiError } from "@/shared/api";
 import { routes } from "@/shared/config";
@@ -20,7 +20,7 @@ export function PaymentReturnPage() {
 
   const paymentQuery = usePaymentQuery(paymentId);
   const payment = paymentQuery.data;
-  const meta = payment ? PAYMENT_STATUS_META[payment.status] : null;
+  const meta = payment ? getPaymentStatusMeta(payment.status) : null;
   const settled = payment ? isPaymentSettled(payment.status) : false;
 
   return (
@@ -38,7 +38,13 @@ export function PaymentReturnPage() {
 
       <PageHeader
         title="Статус оплаты"
-        subtitle={orderId ? `Заказ ${orderId}` : "Проверяем результат платежа в ЮKassa"}
+        subtitle={
+          orderId ? (
+            <span className="break-all">Заказ {orderId}</span>
+          ) : (
+            "Проверяем результат платежа в ЮKassa"
+          )
+        }
       />
 
       {!paymentId ? (
@@ -87,7 +93,7 @@ export function PaymentReturnPage() {
           <dl className="grid gap-2 border-t border-line pt-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-muted">Платёж</dt>
-              <dd className="truncate font-mono text-xs text-ink">{payment.id}</dd>
+              <dd className="font-mono text-xs break-all text-ink">{payment.id}</dd>
             </div>
             {payment.method ? (
               <div>
@@ -104,9 +110,21 @@ export function PaymentReturnPage() {
           </dl>
 
           {!settled ? (
-            <output className="block text-xs text-muted">
-              Статус обновляется автоматически каждые несколько секунд…
-            </output>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <output className="text-xs text-muted">
+                Статус обновляется автоматически каждые несколько секунд. Если платёж долго не
+                меняется — обновите вручную.
+              </output>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="min-h-11"
+                loading={paymentQuery.isFetching}
+                onClick={() => void paymentQuery.refetch()}
+              >
+                Обновить статус вручную
+              </Button>
+            </div>
           ) : null}
 
           <div className="flex flex-wrap gap-2 pt-1">

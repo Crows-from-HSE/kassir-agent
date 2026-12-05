@@ -4,6 +4,8 @@ export {
   isThemeMode,
   readThemeMode,
   saveThemeMode,
+  subscribeThemeMode,
+  THEME_CHANGE_EVENT,
   THEME_STORAGE_KEY,
   type ThemeMode,
 } from "./lib/theme";

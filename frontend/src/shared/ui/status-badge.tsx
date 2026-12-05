@@ -21,7 +21,8 @@ export function StatusBadge({ tone = "neutral", className, children, ...rest }: 
     <span
       className={cn(
         "inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-xs font-medium",
-        TONES[tone],
+        // Неизвестный статус от бэкенда не должен остаться без стилей.
+        TONES[tone] ?? TONES.neutral,
         className,
       )}
       {...rest}

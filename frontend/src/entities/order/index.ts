@@ -4,9 +4,17 @@ export {
   useOrderQuery,
   useOrdersQuery,
   useRenewPaymentLinkMutation,
+  type CancelOrderInput,
   type OrdersFilter,
+  type RenewPaymentLinkInput,
 } from "./api/use-orders";
-export { isOrderCancelable, isOrderPayable, ORDER_STATUS_META } from "./model/status";
+export {
+  getOrderStatusMeta,
+  isOrderCancelable,
+  isOrderPayable,
+  ORDER_STATUS_META,
+  type OrderStatusMeta,
+} from "./model/status";
 export type {
   CancelOrderRequest,
   Delivery,

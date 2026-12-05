@@ -6,6 +6,8 @@ import { useApi, type ApiClient } from "@/shared/api";
 export interface DecideConfirmationInput {
   readonly confirmationId: string;
   readonly decision: ConfirmationDecision["decision"];
+  /** Повтор после таймаута с тем же ключом не создаёт второе списание/возврат. */
+  readonly idempotenceKey?: string;
 }
 
 /**
@@ -18,6 +20,7 @@ export function decideConfirmation(api: ApiClient, input: DecideConfirmationInpu
     client.POST("/confirmations/{confirmation_id}", {
       params: { path: { confirmation_id: input.confirmationId } },
       body: { decision: input.decision },
+      ...(input.idempotenceKey ? { headers: { "Idempotence-Key": input.idempotenceKey } } : {}),
     }),
   );
 }

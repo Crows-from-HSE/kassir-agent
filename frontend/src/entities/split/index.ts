@@ -7,11 +7,15 @@ export {
   useSplitQuery,
 } from "./api/use-split";
 export {
+  getShareStatusMeta,
+  getSplitStatusMeta,
   isSharePayable,
+  isSplitSettled,
   SHARE_STATUS_META,
   SPLIT_STATUS_META,
   splitProgress,
   type SplitProgress,
+  type SplitStatusMeta,
 } from "./model/status";
 export type {
   CreateSplitRequest,

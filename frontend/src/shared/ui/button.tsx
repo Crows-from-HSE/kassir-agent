@@ -1,10 +1,12 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cn } from "../lib";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  /** React 19: `ref` — обычный проп, пробрасываем его на `<button>`. */
+  ref?: Ref<HTMLButtonElement>;
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
@@ -32,6 +34,7 @@ const SIZES: Record<ButtonSize, string> = {
  * а не «перетекать» полсекунды (проверяет tests/ui/theme-switch.test.ts).
  */
 export function Button({
+  ref,
   variant = "primary",
   size = "md",
   loading = false,
@@ -44,6 +47,7 @@ export function Button({
 }: ButtonProps) {
   return (
     <button
+      ref={ref}
       type={type}
       className={cn(
         "inline-flex items-center justify-center gap-2 rounded-pill font-medium",

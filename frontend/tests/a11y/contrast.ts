@@ -24,21 +24,70 @@ export interface Rgba {
   readonly a: number;
 }
 
-/** Светлая палитра — первый блок `:root, :host`, тёмная — блок в media. */
-export function loadPalettes(): { light: Palette; dark: Palette } {
-  const css = readFileSync(TOKENS_PATH, "utf8");
-  const blocks = [...css.matchAll(/:root,\s*\n?\s*:host\s*\{([^}]*)\}/g)].map(
-    (match) => match[1] ?? "",
-  );
+export interface Palettes {
+  /** Светлая тема: базовый блок `:root, :host`. */
+  readonly light: Palette;
+  /** Тёмная тема по явному переключателю: `:root[data-theme="dark"]`. */
+  readonly dark: Palette;
+  /** Тёмная тема по системной настройке: блок внутри `@media (prefers-color-scheme: dark)`. */
+  readonly darkFromMedia: Palette;
+}
 
-  const light = parseDeclarations(blocks[0] ?? "");
-  const dark = new Map(light);
+interface CssBlock {
+  readonly selectors: readonly string[];
+  readonly body: string;
+  readonly media: string | null;
+}
 
-  for (const declaration of parseDeclarations(blocks[1] ?? "")) {
-    dark.set(declaration[0], declaration[1]);
+/**
+ * Минимальный разбор CSS: нужны не каскад и специфичность, а список правил
+ * с их селекторами и `@media`-контекстом. Без этого тёмные блоки
+ * (`:root[data-theme="dark"]` и `@media … :root:not([data-theme="light"])`)
+ * молча не находились, и `dark` оказывался копией `light` (§7.1).
+ */
+function extractBlocks(css: string, media: string | null = null): CssBlock[] {
+  const source = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks: CssBlock[] = [];
+  let index = 0;
+
+  while (index < source.length) {
+    const open = source.indexOf("{", index);
+    if (open === -1) break;
+
+    const prelude = source.slice(index, open).trim();
+    const close = matchingBrace(source, open);
+
+    if (prelude.startsWith("@media")) {
+      // `@media` — единственный at-rule с вложенными правилами, который нам важен.
+      blocks.push(...extractBlocks(source.slice(open + 1, close), prelude));
+    } else if (!prelude.startsWith("@")) {
+      blocks.push({
+        selectors: prelude
+          .split(",")
+          .map((selector) => selector.trim())
+          .filter(Boolean),
+        body: source.slice(open + 1, close),
+        media,
+      });
+    }
+
+    index = close + 1;
   }
 
-  return { light, dark };
+  return blocks;
+}
+
+function matchingBrace(css: string, openIndex: number): number {
+  let depth = 0;
+  for (let index = openIndex; index < css.length; index += 1) {
+    const char = css[index];
+    if (char === "{") depth += 1;
+    if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return css.length;
 }
 
 function parseDeclarations(block: string): Map<string, string> {
@@ -50,6 +99,43 @@ function parseDeclarations(block: string): Map<string, string> {
     result.set(name, value.trim());
   }
   return result;
+}
+
+const isDarkThemeSelector = (selector: string): boolean => /\[data-theme="dark"\]/.test(selector);
+const isDarkMedia = (media: string | null): boolean =>
+  media !== null && /prefers-color-scheme:\s*dark/.test(media);
+
+/** Светлая палитра — первый блок `:root, :host` без `@media` и `[data-theme]`. */
+function baseDeclarations(blocks: readonly CssBlock[]): Map<string, string> {
+  const base = blocks.find(
+    (block) =>
+      block.media === null &&
+      block.selectors.includes(":root") &&
+      block.selectors.includes(":host") &&
+      !block.selectors.some(isDarkThemeSelector),
+  );
+
+  if (!base) throw new Error("В tokens.css не найден базовый блок `:root, :host`");
+  return parseDeclarations(base.body);
+}
+
+export function loadPalettes(): Palettes {
+  const css = readFileSync(TOKENS_PATH, "utf8");
+  const blocks = extractBlocks(css);
+  const light = baseDeclarations(blocks);
+
+  const withOverrides = (predicate: (block: CssBlock) => boolean): Palette => {
+    const palette = new Map(light);
+    for (const block of blocks.filter(predicate)) {
+      for (const [name, value] of parseDeclarations(block.body)) palette.set(name, value);
+    }
+    return palette;
+  };
+
+  const dark = withOverrides((block) => block.selectors.some(isDarkThemeSelector));
+  const darkFromMedia = withOverrides((block) => isDarkMedia(block.media));
+
+  return { light, dark, darkFromMedia };
 }
 
 /** Разворачивает `var(--k-…)` до литерала; палитра плоская, циклов нет. */

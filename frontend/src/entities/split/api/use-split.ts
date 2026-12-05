@@ -1,7 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApi } from "@/shared/api";
 import type { CreateSplitRequest } from "../model/types";
+import { isSplitSettled } from "../model/status";
 import { splitKeys } from "./query-keys";
+
+/**
+ * Предел автоматического опроса публичного сбора: 20 обновлений по 3 с ≈ минута.
+ * Дальше статус можно обновить кнопкой вручную — иначе `expired`-сбор
+ * опрашивался бы вечно и штормил API (§3.5).
+ */
+export const PUBLIC_SPLIT_POLL_LIMIT = 20;
 
 export function usePublicSplitQuery(publicToken: string) {
   const api = useApi();
@@ -11,7 +19,10 @@ export function usePublicSplitQuery(publicToken: string) {
     enabled: Boolean(publicToken),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "completed" || status === "canceled" ? false : 3000;
+      if (status && isSplitSettled(status)) return false;
+      const attempts = query.state.dataUpdateCount + query.state.errorUpdateCount;
+      if (attempts >= PUBLIC_SPLIT_POLL_LIMIT) return false;
+      return 3000;
     },
     queryFn: () =>
       api.request((client) =>
@@ -42,8 +53,15 @@ export function useCreateSplitMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (body: CreateSplitRequest) =>
-      api.request((client) => client.POST("/splits", { body })),
+    mutationFn: (input: CreateSplitRequest & { idempotenceKey?: string }) => {
+      const { idempotenceKey, ...body } = input;
+      return api.request((client) =>
+        client.POST("/splits", {
+          body,
+          ...(idempotenceKey ? { headers: { "Idempotence-Key": idempotenceKey } } : {}),
+        }),
+      );
+    },
     onSuccess: (split) => {
       queryClient.setQueryData(splitKeys.detail(split.id), split);
     },

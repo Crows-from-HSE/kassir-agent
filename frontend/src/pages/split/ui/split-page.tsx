@@ -2,22 +2,35 @@ import { Check, ExternalLink } from "lucide-react";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router";
 import {
+  getShareStatusMeta,
+  getSplitStatusMeta,
   isSharePayable,
-  SHARE_STATUS_META,
-  SPLIT_STATUS_META,
+  isSplitSettled,
   splitProgress,
   usePublicSplitQuery,
   type PublicShare,
 } from "@/entities/split";
 import { openCheckout } from "@/features/open-checkout";
-import { usePayShareMutation } from "@/features/pay-share";
+import { sharePaymentScope, usePayShareMutation } from "@/features/pay-share";
 import { ThemeToggle } from "@/features/toggle-theme";
 import { ApiError } from "@/shared/api";
 import { routes } from "@/shared/config";
-import { cn, formatDeadline, newIdempotenceKey } from "@/shared/lib";
+import { cn, formatDeadline, idempotenceKeys, safeHref } from "@/shared/lib";
 import { Button, Card, Money, Page, PageHeader, StatusBadge } from "@/shared/ui";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * `4xx` (кроме `409`/`429`) означает, что попытка бесполезна: ссылка оплаты
+ * протухла или долю уже заняли. Ключ надо сбросить, иначе повторный клик
+ * получит тот же сохранённый мёртвый ответ (§2.8).
+ * Сеть и `5xx` ключ сохраняют: сервер мог уже создать платёж.
+ */
+function isStaleAttempt(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status === 0 || error.status < 400 || error.status >= 500) return false;
+  return error.status !== 409 && error.status !== 429;
+}
 
 function validatePayerName(value: string, share: PublicShare | undefined): string | null {
   if (share && !share.name && !value.trim()) {
@@ -54,36 +67,58 @@ export function SplitPage() {
   const emailErrorId = useId();
   const nameRef = useRef<HTMLInputElement | null>(null);
   const emailRef = useRef<HTMLInputElement | null>(null);
+  /** Синхронный гвард: `isPending` появляется только после ре-рендера. */
+  const submittingRef = useRef(false);
 
-  const [selectedShareId, setSelectedShareId] = useState<string | null>(null);
+  const [userShareSelection, setUserShareSelection] = useState<{
+    token: string;
+    shareId: string | null;
+  } | null>(null);
   const [payerName, setPayerName] = useState("");
   const [payerEmail, setPayerEmail] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
-  const [attemptKey, setAttemptKey] = useState<{ shareId: string; key: string } | null>(null);
+  const [popupBlocked, setPopupBlocked] = useState(false);
 
   const splitQuery = usePublicSplitQuery(publicToken);
   const payMutation = usePayShareMutation(publicToken);
 
   const split = splitQuery.data;
-  const activeShare: PublicShare | undefined =
-    split?.shares.find((share) => share.id === selectedShareId && isSharePayable(share)) ??
-    split?.shares.find((share) => isSharePayable(share));
+
+  // Первую свободную долю фиксируем один раз на токен. Дальше refetch не должен
+  // «переключать» долю под пальцем, если её оплатили в другой вкладке (§2.7).
+  // Паттерн React «adjust state when props change»: setState в рендере того же
+  // компонента допустим и останавливается, как только токен зафиксирован.
+  if (split && userShareSelection?.token !== publicToken) {
+    setUserShareSelection({
+      token: publicToken,
+      shareId: split.shares.find((share) => isSharePayable(share))?.id ?? null,
+    });
+  }
+
+  const selectedShareId =
+    userShareSelection?.token === publicToken ? userShareSelection.shareId : null;
+  const selectedShare = split?.shares.find((share) => share.id === selectedShareId) ?? null;
+  const activeShare = selectedShare && isSharePayable(selectedShare) ? selectedShare : undefined;
+  const selectionUnavailable = Boolean(selectedShare && !isSharePayable(selectedShare));
+  const settled = split ? isSplitSettled(split.status) : false;
 
   const handleSelectShare = (shareId: string) => {
-    setSelectedShareId(shareId);
+    setUserShareSelection({ token: publicToken, shareId });
     setPaymentUrl(null);
+    setPopupBlocked(false);
     setSubmitError(null);
     setNameError(null);
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!activeShare || payMutation.isPending) return;
+    if (submittingRef.current || !activeShare || payMutation.isPending) return;
 
-    const nextNameErr = validatePayerName(payerName, activeShare);
+    const share = activeShare;
+    const nextNameErr = validatePayerName(payerName, share);
     const nextEmailErr = validatePayerEmail(payerEmail);
     setNameError(nextNameErr);
     setEmailError(nextEmailErr);
@@ -98,25 +133,39 @@ export function SplitPage() {
       return;
     }
 
-    const idempotenceKey =
-      attemptKey?.shareId === activeShare.id ? attemptKey.key : newIdempotenceKey();
-    setAttemptKey({ shareId: activeShare.id, key: idempotenceKey });
+    submittingRef.current = true;
+    setPopupBlocked(false);
+    const scope = sharePaymentScope(publicToken, share.id);
 
     try {
+      // Ключ из sessionStorage: F5/таймаут не создают второй платёж.
+      const idempotenceKey = idempotenceKeys.issue(scope);
       const link = await payMutation.mutateAsync({
-        shareId: activeShare.id,
-        payerName: payerName.trim() || activeShare.name,
+        shareId: share.id,
+        payerName: payerName.trim() || share.name,
         payerEmail: payerEmail.trim() || undefined,
         idempotenceKey,
       });
-      setPaymentUrl(link.payment_url);
-      openCheckout(link.payment_url);
+
+      const safeUrl = safeHref(link.payment_url);
+      if (!safeUrl) {
+        setSubmitError("Сервис вернул небезопасную ссылку на оплату.");
+        return;
+      }
+
+      setPaymentUrl(safeUrl);
+      setPopupBlocked(!openCheckout(safeUrl));
     } catch (error) {
+      if (isStaleAttempt(error)) idempotenceKeys.reset(scope);
       setSubmitError(describeError(error));
+    } finally {
+      submittingRef.current = false;
     }
   };
 
   const progress = split ? splitProgress(split) : null;
+  const splitMeta = getSplitStatusMeta(split?.status);
+  const safePaymentUrl = safeHref(paymentUrl);
 
   return (
     <Page>
@@ -137,23 +186,20 @@ export function SplitPage() {
             ? `${split.merchant.name} · организатор: ${split.organizer_name}`
             : "Оплата своей доли без регистрации"
         }
-        actions={
-          split ? (
-            <StatusBadge tone={SPLIT_STATUS_META[split.status].tone}>
-              {SPLIT_STATUS_META[split.status].label}
-            </StatusBadge>
-          ) : null
-        }
+        actions={split ? <StatusBadge tone={splitMeta.tone}>{splitMeta.label}</StatusBadge> : null}
       />
 
       {splitQuery.isLoading ? (
         <Card className="p-6 text-sm text-muted">Загружаем информацию о сборе…</Card>
       ) : splitQuery.isError || !split ? (
         <Card className="space-y-3 p-6">
-          <p className="text-sm text-danger">
+          <p className="text-sm break-words text-danger">
             {splitQuery.error
               ? describeError(splitQuery.error)
               : `Сбор по токену ${publicToken || "—"} не найден.`}
+          </p>
+          <p className="text-xs break-all text-muted">
+            {publicToken ? `Токен: ${publicToken}` : null}
           </p>
           <Button size="sm" variant="secondary" onClick={() => void splitQuery.refetch()}>
             Повторить
@@ -163,7 +209,7 @@ export function SplitPage() {
         <div className="space-y-5">
           <Card className="space-y-3 p-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="text-sm text-secondary">
+              <p className="min-w-0 text-sm break-words text-secondary">
                 Собрано <Money amount={split.collected} strong className="text-ink" /> из{" "}
                 <Money amount={split.total} />
               </p>
@@ -191,13 +237,30 @@ export function SplitPage() {
                     key={`${item.product_id}-${item.variant_id ?? "base"}-${item.title}`}
                     className="flex justify-between gap-2"
                   >
-                    <span>
+                    <span className="min-w-0 break-words">
                       {item.title} × {item.quantity}
                     </span>
                     <Money amount={item.amount} className="text-ink" />
                   </li>
                 ))}
               </ul>
+            ) : null}
+
+            {!settled ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                <p className="text-xs text-muted">
+                  Статус обновляется автоматически, пока сбор активен.
+                </p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="min-h-11"
+                  loading={splitQuery.isFetching}
+                  onClick={() => void splitQuery.refetch()}
+                >
+                  Обновить статус вручную
+                </Button>
+              </div>
             ) : null}
           </Card>
 
@@ -207,8 +270,8 @@ export function SplitPage() {
             <ul className="space-y-2">
               {split.shares.map((share, idx) => {
                 const payable = isSharePayable(share);
-                const selected = activeShare?.id === share.id;
-                const meta = SHARE_STATUS_META[share.status];
+                const selected = selectedShareId === share.id;
+                const meta = getShareStatusMeta(share.status);
 
                 return (
                   <li key={share.id}>
@@ -315,12 +378,12 @@ export function SplitPage() {
                 </div>
 
                 {submitError ? (
-                  <p role="alert" className="text-sm text-danger">
+                  <p role="alert" className="text-sm break-words text-danger">
                     {submitError}
                   </p>
                 ) : null}
 
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-3">
                   <Button
                     type="submit"
                     size="lg"
@@ -330,24 +393,41 @@ export function SplitPage() {
                   >
                     Оплатить <Money amount={activeShare.amount} className="ml-1" />
                   </Button>
-
-                  {paymentUrl ? (
-                    <a
-                      href={paymentUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex min-h-11 items-center text-sm font-medium text-link hover:underline"
-                    >
-                      Открыть страницу оплаты ЮKassa
-                    </a>
-                  ) : null}
                 </div>
               </form>
+            ) : selectionUnavailable ? (
+              <p className="border-t border-line pt-4 text-sm text-secondary">
+                Эта доля уже оплачена или занята. Выберите другую долю в списке выше.
+              </p>
             ) : (
               <p className="border-t border-line pt-4 text-sm text-secondary">
                 Свободных долей для оплаты больше нет.
               </p>
             )}
+
+            {/* Ссылка-фолбэк живёт вне формы: после оплаты доля становится
+                `pending`, форма исчезает, а ссылка должна остаться кликабельной. */}
+            {safePaymentUrl ? (
+              <div className="min-w-0 space-y-1 border-t border-line pt-4">
+                <a
+                  href={safePaymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center text-sm font-medium break-all text-link hover:underline"
+                >
+                  Перейти к оплате
+                </a>
+                <p className="text-xs break-words text-secondary">
+                  {popupBlocked
+                    ? "Браузер заблокировал новую вкладку — нажмите на ссылку выше, чтобы перейти к оплате."
+                    : "Ссылка на оплату готова — откройте её, если вкладка не открылась."}
+                </p>
+              </div>
+            ) : paymentUrl ? (
+              <p role="alert" className="border-t border-line pt-4 text-xs break-words text-danger">
+                Сервис вернул небезопасную ссылку на оплату.
+              </p>
+            ) : null}
           </Card>
         </div>
       )}
