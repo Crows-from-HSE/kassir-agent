@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # Telegram-бот: пусто — бот не запускается. Продавец по умолчанию — для /start без параметра.
     telegram_bot_token: str = ""
     telegram_default_merchant: str = "park-hotel"
+    # Бот в Max (platform-api2.max.ru): пусто — бот не запускается.
+    max_bot_token: str = ""
+    max_default_merchant: str = "park-hotel"
 
     def secret(self, env_name: str) -> str:
         """Секрет по имени переменной из конфига продавца: сначала окружение, потом `.env`."""
