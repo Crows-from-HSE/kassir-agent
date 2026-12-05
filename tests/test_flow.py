@@ -8,7 +8,7 @@ from kassir_agent.money import to_decimal
 from tests.conftest import Env
 
 DINNER = {"product_id": "dinner-for-two", "quantity": 1}
-WINE = {"product_id": "wine-bottle", "quantity": 1}
+TEA = {"product_id": "tea-ceremony-plus", "quantity": 1}
 DELIVERY = {"room": "214", "deliver_at": "2026-12-06T20:00:00+03:00"}
 
 
@@ -32,13 +32,13 @@ def block(messages: list[dict], kind: str) -> dict:
     raise AssertionError(f"нет блока {kind} в {messages}")
 
 
-def propose(env: Env, chat_id: str, items=(DINNER, WINE), delivery=DELIVERY) -> dict:
+def propose(env: Env, chat_id: str, items=(DINNER, TEA), delivery=DELIVERY) -> dict:
     env.llm.then_tools(
         ("save_guest_info", {"name": "Артём", "email": "guest@example.com", "room": "214"}),
         ("propose_order", {"items": list(items), "delivery": delivery, "title": "Ужин в номер 214 к 20:00"}),
     )
     env.llm.then_text("Проверьте заказ.")
-    messages = say(env, chat_id, "Сет и вино в 214 к восьми, Артём, guest@example.com")
+    messages = say(env, chat_id, "Сет и чай в 214 к восьми, Артём, guest@example.com")
     return block(messages, "confirmation")["confirmation"]
 
 
@@ -91,7 +91,7 @@ def test_products_and_option_click(env: Env):
     env.llm.then_tools(("search_products", {"q": "ужин"}))
     env.llm.then_tools(
         ("show_products", {"items": [{"product_id": "dinner-for-two"}, {"product_id": "spa-ritual"}]}),
-        ("show_options", {"options": [{"label": "Сет и вино"}, {"label": "Собрать из меню"}]}),
+        ("show_options", {"options": [{"label": "Сет и чай"}, {"label": "Собрать из меню"}]}),
     )
     env.llm.then_text("Есть готовый сет на двоих.")
     messages = say(env, chat["id"], "Хотим поужинать в номере")

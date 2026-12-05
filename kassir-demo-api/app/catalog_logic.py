@@ -136,6 +136,14 @@ def check_availability(merchant_id: str, items: list[dict]) -> dict:
     }
 
 
+def effective_quantity(product: dict, item: dict) -> int:
+    """Для цены «за человека» количество — это число гостей: guests=2 без quantity значит двое."""
+    quantity = item.get("quantity") or 1
+    if product.get("pricing_model") == "per_person" and item.get("guests"):
+        return max(quantity, int(item["guests"]))
+    return quantity
+
+
 def check_item_availability(merchant: dict, item: dict) -> dict:
     product_id = item["product_id"]
     variant_id = item.get("variant_id")
@@ -151,6 +159,7 @@ def check_item_availability(merchant: dict, item: dict) -> dict:
         result["reason"] = f"Позиция {product_id} не найдена"
         return result
 
+    quantity = effective_quantity(product, item)
     if variant_id:
         result["variant_id"] = variant_id
 
@@ -268,7 +277,7 @@ def create_quote(merchant_id: str, items: list[dict], delivery: dict | None) -> 
     for item in items:
         product = seed.get_product(merchant_id, item["product_id"])
         variant = seed.get_variant(product, item.get("variant_id"))
-        quantity = item.get("quantity") or 1
+        quantity = effective_quantity(product, item)
         unit_price = Decimal(product_price(product, variant))
         duration = item.get("duration_minutes") or (variant or {}).get("duration_minutes")
 

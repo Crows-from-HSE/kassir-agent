@@ -27,9 +27,9 @@ PRODUCTS = {
         "price_from": {"value": "3200.00", "currency": "RUB"},
         "split_allowed": False,
     },
-    "wine-bottle": {
-        "id": "wine-bottle",
-        "title": "Вино красное",
+    "tea-ceremony-plus": {
+        "id": "tea-ceremony-plus",
+        "title": "Травяной чай и десерт",
         "category_id": "restaurant",
         "availability_type": "stock",
         "pricing_model": "per_item",
