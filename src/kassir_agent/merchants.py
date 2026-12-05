@@ -73,6 +73,21 @@ class AgentConfig(BaseModel):
     escalation_contact: str = "администратор"
 
 
+class SubscriptionConfig(BaseModel):
+    """Абонемент: первый платёж сохраняет карту, дальше списание раз в период после подтверждения гостя."""
+
+    enabled: bool = False
+    period_days: int = Field(default=30, ge=1, le=366)
+    categories: list[str] = Field(default_factory=list)  # пусто — любые товары
+
+
+class StaffConfig(BaseModel):
+    """Доступ сотрудника продавца: эскалации и журнал операций."""
+
+    token_env: str | None = None  # переменная с токеном сотрудника; нет — раздел для сотрудника выключен
+    webhook_url: str | None = None  # куда слать уведомление «позвали человека» (POST JSON)
+
+
 class MerchantConfig(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9-]+$")
     name: str
@@ -87,6 +102,8 @@ class MerchantConfig(BaseModel):
     widget: WidgetConfig
     rules: RulesConfig = Field(default_factory=RulesConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    staff: StaffConfig = Field(default_factory=StaffConfig)
+    subscription: SubscriptionConfig = Field(default_factory=SubscriptionConfig)
 
     @property
     def catalog_merchant_id(self) -> str:

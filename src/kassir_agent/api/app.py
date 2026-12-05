@@ -20,7 +20,7 @@ from kassir_agent.catalog import CatalogFactory
 from kassir_agent.errors import ApiError
 from kassir_agent.ids import iso, now
 from kassir_agent.merchants import MerchantRegistry
-from kassir_agent.payments.gateway import FakeGateway, PaymentGateway, YooKassaMcpGateway
+from kassir_agent.payments.gateway import FakeGateway, LoggingGateway, PaymentGateway, YooKassaMcpGateway
 from kassir_agent.service import Concierge
 from kassir_agent.settings import Settings, get_settings
 from kassir_agent.store import Store
@@ -40,17 +40,22 @@ def build_concierge(
     merchants = MerchantRegistry.load(settings.merchants_dir)
     catalogs = CatalogFactory(settings.catalog_base_url, settings.secret, catalog_http)
 
+    async def log_operation(merchant_id, tool, args, result, error, ms):
+        store.log_operation(iso(now()), merchant_id, tool, args, result, error, ms)
+
     if gateway is None:
         if settings.payments_backend == "fake":
             gateway = FakeGateway(settings.public_base_url)
         else:
-
-            async def log_operation(merchant_id, tool, args, result, error, ms):
-                store.log_operation(iso(now()), merchant_id, tool, args, result, error, ms)
-
             gateway = YooKassaMcpGateway(
-                settings.mcp_url, settings.secret, timeout=settings.mcp_timeout_seconds, log_operation=log_operation
+                settings.mcp_url,
+                settings.secret,
+                timeout=settings.mcp_timeout_seconds,
+                log_operation=log_operation,
+                bind_interface=settings.mcp_bind_interface,
             )
+    if not isinstance(gateway, YooKassaMcpGateway):
+        gateway = LoggingGateway(gateway, log_operation)
     concierge = Concierge(settings, store, merchants, catalogs, gateway)
     if llm is None:
         llm = OpenAICompatibleLLM(
@@ -126,8 +131,8 @@ def create_app(
 
     app.include_router(router, prefix="/api/v1")
 
-    if isinstance(concierge.gateway, FakeGateway):
-        fake = concierge.gateway
+    fake = getattr(concierge.gateway, "_inner", concierge.gateway)
+    if isinstance(fake, FakeGateway):
 
         @app.get("/dev/pay/{object_id}", include_in_schema=False)
         async def fake_pay(object_id: str):
