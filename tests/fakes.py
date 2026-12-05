@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -293,6 +294,12 @@ class FakeMcpServer:
         self.calls: list[tuple[str, dict]] = []
         self.session = "sess-1"
         self.tokens_seen: set[str] = set()
+        # Инструмент выполнился, но ответ потерялся (504): исход для клиента неизвестен.
+        self.lose_response: set[str] = set()
+        # Сколько раз инструмент отвечает 504, не выполняясь.
+        self.unavailable: dict[str, int] = {}
+        self.payments: list[dict] = []
+        self.refunds: list[dict] = []
 
     def _tools(self) -> list[dict]:
         money = (
@@ -351,7 +358,60 @@ class FakeMcpServer:
                     "properties": {"payment_id": {"type": "string"}, "refund_id": {"type": "string"}},
                 },
             },
+            {
+                "name": "get_payments_list",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"created_at.gte": {"type": "string"}, "limit": {"type": "integer"}},
+                },
+            },
+            {
+                "name": "get_refunds_list",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "payment_id": {"type": "string"},
+                        "created_at.gte": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                },
+            },
         ]
+
+    @staticmethod
+    def _money(raw: Any) -> dict:
+        return raw if isinstance(raw, dict) else {"value": str(raw), "currency": "RUB"}
+
+    def _run(self, name: str, args: dict) -> dict:
+        created = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        if name == "create_payment":
+            payload = {
+                "id": f"pay-{len(self.payments) + 1}",
+                "status": "succeeded" if args.get("payment_method_id") else "pending",
+                "amount": self._money(args.get("amount", "100.00")),
+                "description": args.get("description"),
+                "payment_method_id": args.get("payment_method_id"),
+                "created_at": created,
+            }
+            if not args.get("payment_method_id"):
+                payload["confirmation_url"] = f"https://yoomoney.ru/checkout/{payload['id']}"
+            self.payments.append(payload)
+            return payload
+        if name == "create_refund":
+            payload = {
+                "id": f"rfd-{len(self.refunds) + 1}",
+                "payment_id": args["payment_id"],
+                "status": "succeeded",
+                "amount": self._money(args["amount"]),
+                "created_at": created,
+            }
+            self.refunds.append(payload)
+            return payload
+        if name == "get_payments_list":
+            return {"items": self.payments}
+        if name == "get_refunds_list":
+            return {"items": [r for r in self.refunds if r["payment_id"] == args.get("payment_id")]}
+        return {"id": "x", "status": "succeeded"}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.tokens_seen.add(request.headers.get("authorization", ""))
@@ -373,19 +433,18 @@ class FakeMcpServer:
             result = {"tools": self._tools()}
         elif method == "tools/call":
             name, args = msg["params"]["name"], msg["params"]["arguments"]
+            if self.unavailable.get(name):
+                self.unavailable[name] -= 1
+                return httpx.Response(504, text="gateway timeout")
             self.calls.append((name, args))
             if name == "create_payment" and args.get("description") == "fail":
                 result = {"isError": True, "content": [{"type": "text", "text": "receipt is required"}]}
-            elif name == "create_payment":
-                payload = {
-                    "id": "pay-1",
-                    "status": "pending",
-                    "amount": {"value": "100.00", "currency": "RUB"},
-                    "confirmation_url": "https://yoomoney.ru/checkout/pay-1",
-                }
-                result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
             else:
-                result = {"content": [{"type": "text", "text": json.dumps({"id": "x", "status": "succeeded"})}]}
+                payload = self._run(name, args)
+                if name in self.lose_response:
+                    self.lose_response.discard(name)
+                    return httpx.Response(504, text="gateway timeout")
+                result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
         else:
             return httpx.Response(
                 200, json={"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "unknown"}}
