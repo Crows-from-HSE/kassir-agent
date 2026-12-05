@@ -48,3 +48,7 @@ agent:
     - Для спа и беседок сначала проверь свободное время через get_slots.
     - Алкоголь не предлагай сам, только если гость попросил.
   escalation_contact: ресепшен отеля
+
+staff:
+  token_env: STAFF_TOKEN_PARK_HOTEL
+  # webhook_url: https://example.com/hooks/escalation   # уведомление сотруднику, POST JSON

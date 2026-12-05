@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -17,6 +18,7 @@ from kassir_agent.ids import iso, new_id, now
 from kassir_agent.merchants import MerchantConfig
 from kassir_agent.money import amount
 from kassir_agent.payments.mcp_client import McpClient, McpError, McpToolError
+from kassir_agent.payments.network import InterfaceError, make_http_client
 
 log = logging.getLogger(__name__)
 
@@ -135,12 +137,14 @@ class YooKassaMcpGateway:
         *,
         timeout: float = 30.0,
         log_operation: OperationLogger | None = None,
+        bind_interface: str | None = None,
     ):
         self._url = url
         self._token_lookup = token_lookup
         self._timeout = timeout
         self._clients: dict[str, McpClient] = {}
         self._log_operation = log_operation
+        self._bind_interface = bind_interface
 
     def _client(self, merchant: MerchantConfig) -> McpClient:
         client = self._clients.get(merchant.id)
@@ -150,7 +154,11 @@ class YooKassaMcpGateway:
                 raise PaymentProviderError(
                     f"Для продавца {merchant.id} не задан токен MCP ЮKassa ({merchant.yookassa.mcp_token_env})"
                 )
-            client = McpClient(self._url, token, timeout=self._timeout)
+            try:
+                http = make_http_client(self._timeout, self._bind_interface)
+            except InterfaceError as exc:
+                raise PaymentProviderError(f"Нет сети для выхода к ЮKassa: {exc}") from exc
+            client = McpClient(self._url, token, timeout=self._timeout, http=http)
             self._clients[merchant.id] = client
         return client
 
@@ -205,6 +213,8 @@ class YooKassaMcpGateway:
             raise PaymentProviderError(f"ЮKassa отклонила операцию: {exc.message[:200]}") from exc
         except McpError as exc:
             error = str(exc)
+            # Сеть могла смениться (другой IP у интерфейса) — следующий вызов создаст клиента заново.
+            self._clients.pop(merchant.id, None)
             raise PaymentProviderError("Платёжный сервис временно недоступен, попробуйте позже") from exc
         finally:
             if self._log_operation:
@@ -321,6 +331,8 @@ class FakeGateway:
         self.receipts: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
         self.fail_next: str | None = None
+        self.save_method: set[str] = set()
+        self.recurring_needs_3ds = False  # как в тестовом магазине: банк просит подтвердить автосписание
 
     def _maybe_fail(self, tool: str) -> None:
         if self.fail_next == tool:
@@ -338,18 +350,21 @@ class FakeGateway:
                     "description": description,
                     "receipt": receipt,
                     "payment_method_id": payment_method_id,
+                    "save_payment_method": save_payment_method,
                 },
             )
         )
         self._maybe_fail("create_payment")
         pid = "fake-" + new_id("pay", 12)
-        status = "succeeded" if payment_method_id else "pending"
+        if save_payment_method == "required":
+            self.save_method.add(pid)
+        instant = bool(payment_method_id) and not self.recurring_needs_3ds
         info = PaymentInfo(
             id=pid,
-            status=status,
+            status="succeeded" if instant else "pending",
             amount=amount(total),
-            payment_url=None if payment_method_id else f"{self._base}/dev/pay/{pid}",
-            paid_at=iso(now()) if payment_method_id else None,
+            payment_url=None if instant else f"{self._base}/dev/pay/{pid}",
+            paid_at=iso(now()) if instant else None,
         )
         self.payments[pid] = info
         if receipt:
@@ -386,6 +401,8 @@ class FakeGateway:
             p = self.payments[object_id]
             if p.status == "pending":
                 p.status, p.method, p.paid_at = "succeeded", "bank_card", iso(now())
+                if object_id in self.save_method:
+                    p.payment_method_id = "fake-pm-" + new_id("card", 10)
                 self._succeed_receipts(object_id)
             return True
         if object_id in self.invoices:
@@ -462,3 +479,46 @@ class FakeGateway:
 
 def link_expiry(merchant: MerchantConfig) -> datetime:
     return now() + timedelta(minutes=merchant.yookassa.link_ttl_minutes)
+
+
+_LOGGED_METHODS = ("create_payment", "create_invoice", "get_payment", "get_invoice", "create_refund", "get_receipts")
+
+
+def _plain(value: Any) -> Any:
+    """Делает значение пригодным для JSON: dataclass → dict, Decimal и даты → строка."""
+    if hasattr(value, "__dataclass_fields__"):
+        value = {k: v for k, v in asdict(value).items() if k != "raw"}
+    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+
+
+class LoggingGateway:
+    """Пишет каждый вызов шлюза в журнал операций. Для шлюзов без своего журнала (FakeGateway)."""
+
+    def __init__(self, inner: Any, log_operation: OperationLogger):
+        self._inner = inner
+        self._log_operation = log_operation
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._inner, name)
+        if name not in _LOGGED_METHODS:
+            return target
+
+        async def wrapper(merchant: MerchantConfig, *args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            call_args = _plain({"args": list(args), **kwargs} if args else kwargs)
+            try:
+                result = await target(merchant, *args, **kwargs)
+            except PaymentProviderError as exc:
+                await self._log_operation(merchant.id, name, call_args, None, str(exc), _ms(started))
+                raise
+            plain = _plain(result)
+            await self._log_operation(
+                merchant.id, name, call_args, plain if isinstance(plain, dict) else {"items": plain}, None, _ms(started)
+            )
+            return result
+
+        return wrapper
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)

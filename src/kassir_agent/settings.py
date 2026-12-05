@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # MCP ЮKassa. Токены — по продавцу, в переменных, имена которых указаны в конфиге продавца.
     mcp_url: str = "https://mcp.yookassa.ru/hackathon"
     mcp_timeout_seconds: float = 30.0
+    # Интерфейс для выхода к ЮKassa мимо VPN (en0 на macOS). Пусто — обычный маршрут.
+    mcp_bind_interface: str | None = None
     # fake — платежи имитируются локально (разработка без токена и для тестов).
     payments_backend: str = Field(default="mcp", pattern="^(mcp|fake)$")
 
@@ -41,15 +43,16 @@ class Settings(BaseSettings):
     payment_poll_seconds: float = 5.0
     guest_token_days: int = 30
     version: str = "dev"
+    # Откуда брать секреты продавцов (MCP_TOKEN_*, STAFF_TOKEN_*), если их нет в окружении.
+    secrets_env_file: Path | None = Path(".env")
 
     def secret(self, env_name: str) -> str:
         """Секрет по имени переменной из конфига продавца: сначала окружение, потом `.env`."""
         value = os.environ.get(env_name)
         if value:
             return value
-        env_file = self.model_config.get("env_file")
-        if env_file and Path(str(env_file)).exists():
-            return dotenv_values(str(env_file)).get(env_name) or ""
+        if self.secrets_env_file and self.secrets_env_file.exists():
+            return dotenv_values(self.secrets_env_file).get(env_name) or ""
         return ""
 
 

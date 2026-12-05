@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from kassir_agent.catalog import CatalogClient, CatalogError
 from kassir_agent.errors import ApiError
+from kassir_agent.ids import iso, now, parse_dt
 from kassir_agent.merchants import MerchantConfig
 from kassir_agent.money import amount
 from kassir_agent.payments.gateway import PaymentProviderError
@@ -154,6 +156,59 @@ TOOLS: list[dict] = [
             "comment": {"type": "string", "description": "Пожелания для продавца"},
         },
         ["items", "title"],
+    ),
+    _fn(
+        "propose_subscription",
+        "Оформить абонемент (ежемесячная оплата курса): карточка первого платежа с согласием сохранить карту. "
+        "Следующие списания — только после подтверждения гостя.",
+        {
+            "product_id": {"type": "string"},
+            "variant_id": {"type": "string"},
+            "title": {"type": "string", "description": "Например «Абонемент: Программирование в Minecraft»"},
+        },
+        ["product_id", "title"],
+    ),
+    _fn("my_subscriptions", "Абонементы гостя: статус, сумма, дата следующего списания.", {}),
+    _fn(
+        "cancel_subscription",
+        "Отключить абонемент гостя. Вызывай, только когда гость прямо попросил отключить.",
+        {"subscription_id": {"type": "string"}},
+        ["subscription_id"],
+    ),
+    _fn(
+        "propose_split",
+        "Разделить оплату заказа на компанию: каждый платит свою долю по общей ссылке. "
+        "Заказ должен ждать оплаты. Покажет гостю карточку сбора.",
+        {
+            "order_id": {"type": "string"},
+            "people": {"type": "integer", "minimum": 2, "maximum": 20, "description": "Сколько человек, с гостем"},
+            "names": {"type": "array", "items": {"type": "string"}, "description": "Имена, первым — гость"},
+            "amounts": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "Только если доли разные: суммы в рублях по порядку, первая — гостя",
+            },
+            "deadline": {"type": "string", "description": "До когда собрать, ISO 8601 с поясом"},
+        },
+        ["order_id", "people"],
+    ),
+    _fn(
+        "split_status",
+        "Как идёт сбор по заказу: кто оплатил, сколько осталось.",
+        {"order_id": {"type": "string"}},
+        ["order_id"],
+    ),
+    _fn(
+        "cover_split",
+        "Карточка: организатор доплачивает свободные доли одним платежом.",
+        {"order_id": {"type": "string"}},
+        ["order_id"],
+    ),
+    _fn(
+        "cancel_split",
+        "Карточка: отменить сбор и вернуть оплаченные доли.",
+        {"order_id": {"type": "string"}},
+        ["order_id"],
     ),
     _fn("my_orders", "Заказы этого гостя у продавца: номер, статус, суммы.", {}),
     _fn(
@@ -362,12 +417,101 @@ class ToolExecutor:
         return {"confirmation_shown": True, "refund": conf["total"]["value"], "warnings": conf["warnings"]}
 
     async def _t_call_human(self, turn: Turn, reason: str) -> dict:
-        chat = self.c.store.get("chats", turn.chat["id"])
-        chat["escalated"] = {"reason": reason[:300]}
-        self.c.store.put("chats", chat)
-        log.warning("escalation chat=%s merchant=%s: %s", chat["id"], turn.merchant.id, reason)
+        _, created = self.c.escalate(turn.chat, reason, "agent")
         return {
             "escalated": True,
+            "already_open": not created,
             "contact": turn.merchant.agent.escalation_contact,
-            "note": "Скажи гостю, что передал вопрос сотруднику и с ним свяжутся.",
+            "note": "Скажи гостю, что вопрос передан сотруднику и ответ появится в этом чате.",
         }
+
+    async def _t_propose_subscription(
+        self, turn: Turn, product_id: str, title: str, variant_id: str | None = None
+    ) -> dict:
+        conf = await self.c.propose_subscription(turn.chat, turn.guest, turn.merchant, product_id, variant_id, title)
+        turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
+        return {
+            "confirmation_shown": True,
+            "total": conf["total"]["value"],
+            "warnings": conf["warnings"],
+            "note": "Гость сам подтвердит первый платёж на карточке. Сумму в тексте не дублируй.",
+        }
+
+    async def _t_my_subscriptions(self, turn: Turn) -> dict:
+        subs = self.c.list_subscriptions(turn.guest, turn.merchant.id)
+        return {"subscriptions": [self.c.subscription_view(sub) for sub in subs]}
+
+    async def _t_cancel_subscription(self, turn: Turn, subscription_id: str) -> dict:
+        sub = self.c.store.get("subscriptions", subscription_id)
+        if not sub or sub["merchant_id"] != turn.merchant.id:
+            return {"error": "Абонемент не найден у этого гостя"}
+        sub = self.c.cancel_subscription(turn.guest, subscription_id)
+        return {"canceled": True, "subscription": self.c.subscription_view(sub)}
+
+    def _own_order(self, turn: Turn, order_id: str) -> dict | None:
+        order = self.c.store.get("orders", order_id)
+        if not order or order["guest_id"] != turn.guest["id"] or order["merchant_id"] != turn.merchant.id:
+            return None
+        return order
+
+    async def _t_propose_split(
+        self,
+        turn: Turn,
+        order_id: str,
+        people: int,
+        names: list[str] | None = None,
+        amounts: list[float] | None = None,
+        deadline: str | None = None,
+    ) -> dict:
+        order = self._own_order(turn, order_id)
+        if order is None:
+            return {"error": "Заказ не найден у этого гостя"}
+        names = names or []
+        participants = [{"name": names[i]} if i < len(names) and names[i] else {} for i in range(people)]
+        mode = "equal"
+        if amounts:
+            if len(amounts) != people:
+                return {"error": "Сумм должно быть столько же, сколько людей"}
+            mode = "custom"
+            for person, value in zip(participants, amounts, strict=True):
+                person["amount"] = {"value": f"{value:.2f}", "currency": "RUB"}
+        if not deadline:
+            moment = now() + timedelta(hours=24)
+            if order.get("starts_at"):
+                moment = min(moment, parse_dt(order["starts_at"]) - timedelta(minutes=30))
+            deadline = iso(max(moment, now() + timedelta(minutes=20)))
+        _, conf = await self.c.splits.create(turn.guest, order_id, mode, participants, deadline, turn.chat)
+        turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
+        return {
+            "confirmation_shown": True,
+            "warnings": conf["warnings"],
+            "note": "Гость подтвердит сбор на карточке, после этого появится ссылка для компании.",
+        }
+
+    async def _t_split_status(self, turn: Turn, order_id: str) -> dict:
+        order = self._own_order(turn, order_id)
+        split = self.c.splits.for_order(order) if order else None
+        if not split:
+            return {"error": "По этому заказу нет сбора"}
+        split = self.c.splits.for_organizer(turn.guest, split["id"])
+        turn.blocks.append({"type": "split", "split": self.c.splits.summary(split)})
+        view = self.c.splits.view(split)
+        return {k: view[k] for k in ("status", "total", "collected", "remaining", "deadline", "shares")}
+
+    async def _t_cover_split(self, turn: Turn, order_id: str) -> dict:
+        order = self._own_order(turn, order_id)
+        split = self.c.splits.for_order(order) if order else None
+        if not split:
+            return {"error": "По этому заказу нет сбора"}
+        conf = await self.c.splits.request_cover(turn.guest, split["id"], turn.chat)
+        turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
+        return {"confirmation_shown": True, "total": conf["total"]["value"]}
+
+    async def _t_cancel_split(self, turn: Turn, order_id: str) -> dict:
+        order = self._own_order(turn, order_id)
+        split = self.c.splits.for_order(order) if order else None
+        if not split:
+            return {"error": "По этому заказу нет сбора"}
+        conf = await self.c.splits.request_cancel(turn.guest, split["id"], turn.chat)
+        turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
+        return {"confirmation_shown": True, "refund": conf["total"]["value"], "warnings": conf["warnings"]}

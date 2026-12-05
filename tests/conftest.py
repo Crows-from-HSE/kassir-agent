@@ -53,6 +53,7 @@ def env(api: OpenApi):
         catalog_base_url="http://catalog.test/catalog/v1",
         catalog_service_token="test-token",
         public_base_url="http://testserver",
+        secrets_env_file=None,
     )
     catalog = FakeCatalog()
     llm = ScriptedLLM()

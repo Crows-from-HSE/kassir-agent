@@ -38,3 +38,12 @@ agent:
     - Уточни возраст ученика и что ему интересно.
     - Сначала предлагай бесплатный пробный урок.
   escalation_contact: администратор школы
+
+subscription:
+  enabled: true
+  period_days: 30
+  categories: [kids, adults]   # абонемент — на курсы, не на пробный урок и мастер-классы
+
+staff:
+  token_env: STAFF_TOKEN_MASTERSAM
+  # webhook_url: https://example.com/hooks/escalation   # уведомление сотруднику, POST JSON

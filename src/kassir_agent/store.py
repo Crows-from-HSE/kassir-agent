@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY, order_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS payments_status ON payments (status);
 CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, merchant_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS splits (
+    id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, status TEXT NOT NULL, public_token TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS splits_token ON splits (public_token);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, merchant_id TEXT NOT NULL,
@@ -48,6 +53,8 @@ _INDEXED = {
     "orders": ("guest_id", "merchant_id", "status", "created_at"),
     "payments": ("order_id", "status"),
     "refunds": ("order_id",),
+    "subscriptions": ("guest_id", "merchant_id", "status"),
+    "splits": ("guest_id", "status", "public_token"),
 }
 
 
@@ -198,12 +205,15 @@ class Store:
                 ),
             )
 
-    def operations(self, merchant_id: str | None = None, limit: int = 100) -> list[dict]:
-        sql = "SELECT created_at, merchant_id, tool, args, result, error, duration_ms FROM operations"
-        params: tuple = ()
+    def operations(self, merchant_id: str | None = None, limit: int = 100, since: str | None = None) -> list[dict]:
+        sql = "SELECT created_at, merchant_id, tool, args, result, error, duration_ms FROM operations WHERE 1=1"
+        params: list = []
         if merchant_id:
-            sql += " WHERE merchant_id = ?"
-            params = (merchant_id,)
+            sql += " AND merchant_id = ?"
+            params.append(merchant_id)
+        if since:
+            sql += " AND created_at >= ?"
+            params.append(since)
         sql += " ORDER BY seq DESC LIMIT ?"
         with self._lock:
             rows = self._db.execute(sql, (*params, limit)).fetchall()
