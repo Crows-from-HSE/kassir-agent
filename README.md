@@ -79,6 +79,13 @@ cd frontend && bun run ci
 ## Развёртывание
 Docker-образ, `docker compose` с HTTPS и автодеплой из GitHub — [deploy/README.md](deploy/README.md).
 
+## Фронтенд
+`frontend/` — SPA на Vite + React + TanStack Query (FSD), встраиваемый виджет-консьерж и кабинет продавца; пакетный менеджер — Bun.
+
+- **Демо-витрина** — `frontend/public/demo-hotel.html`: статический HTML «как у продавца», подключение виджета ровно одной строкой (см. выше). В сборке рядом с `dist/widget.js` появляется `dist/demo-hotel.html`.
+- **Кабинет продавца** — `/staff/:merchantId`: эскалации с перепиской и ответом гостю, журнал операций ЮKassa с выгрузкой CSV, абонементы с продлением. Вход по `STAFF_TOKEN_*`, токен живёт только в `sessionStorage` вкладки, экран закрыт от индексации и на него нет ссылок с публичных страниц.
+- **Шрифт** — только локальный Inter (SIL OFL 1.1) с системным fallback: файлы и лицензия лежат в `frontend/src/shared/ui/fonts/`. Проприетарных шрифтов и бренд-ассетов нет, это проверяет `frontend/tests/architecture/check-branding.test.ts`.
+
 ## Документы
 - [docs/architecture.md](docs/architecture.md) — компоненты, пайплайн, сборы, абонементы, политика подтверждений, конфиг продавца
 - [docs/api/backend-api.yaml](docs/api/backend-api.yaml) — API бэкенда для фронта

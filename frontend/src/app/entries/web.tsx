@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "@/shared/ui/styles/index.css";
+// Inter (OFL) только в SPA: у виджета системный fallback — см. `styles/index.css`.
+import "@/shared/ui/styles/fonts.css";
 import { App } from "@/app";
 import { applyThemeMode, readThemeMode } from "@/features/toggle-theme";
 
