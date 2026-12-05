@@ -1,0 +1,38 @@
+# Цветочная лавка: букеты и подписка с доставкой.
+id: flower-shop
+name: Цветочная лавка (демо)
+short_description: Букеты с доставкой по городу
+description: Цветочная лавка. Соберём букет под повод и бюджет и доставим к нужному времени.
+timezone: Europe/Moscow
+order_prefix: FS
+
+catalog:
+  merchant_id: flower-shop
+
+yookassa:
+  mcp_token_env: MCP_TOKEN_FLOWER_SHOP
+  payment_mode: payment
+  link_ttl_minutes: 30
+
+receipt:
+  tax_system_code: 2
+  vat_code: 1
+  payment_subject: commodity
+  payment_mode: full_payment
+
+widget:
+  title: Флорист онлайн
+  greeting: Здравствуйте! Помогу выбрать букет и доставить его вовремя.
+  primary_color: "#c2185b"
+  position: right
+  quick_replies: [Букет на день рождения, До 3000 ₽, Доставка сегодня]
+
+rules:
+  max_order_total: 30000
+
+agent:
+  persona: Флорист, который помогает выбрать букет под повод и бюджет
+  instructions:
+    - Уточни повод, бюджет, адрес и время доставки.
+    - Предлагай 2–3 варианта, не больше.
+  escalation_contact: флорист магазина
