@@ -1067,6 +1067,46 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /staff/merchants/{merchant_id}/report:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Сотрудник продавца]
+      operationId: getMerchantReport
+      summary: Отчёт по оплатам за период
+      description: |
+        Деньги — по данным ЮKassa через MCP (`get_payments`, `get_refunds` с фильтрами по дате): выручка, средний чек, возвраты.
+        Воронка агента — из нашей базы: заказы с карточкой, оплаченные заказы, конверсия, доля выручки через агента.
+        Данные ЮKassa — по всему магазину, к которому привязан токен MCP продавца. По умолчанию — последние 24 часа.
+      security:
+        - staffToken: []
+      parameters:
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Отчёт
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerchantReport"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          description: ЮKassa недоступна
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /staff/merchants/{merchant_id}/escalations:
     parameters:
       - $ref: "#/components/parameters/MerchantId"
@@ -2603,6 +2643,57 @@ components:
         error:
           type: string
           nullable: true
+
+    MerchantReport:
+      type: object
+      required: [merchant, since, until, yookassa, agent]
+      properties:
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        yookassa:
+          type: object
+          description: По данным ЮKassa (get_payments, get_refunds).
+          required: [payments, payments_succeeded, revenue, refunds, refunded]
+          properties:
+            payments:
+              type: integer
+            payments_succeeded:
+              type: integer
+            revenue:
+              $ref: "#/components/schemas/Amount"
+            average_check:
+              $ref: "#/components/schemas/Amount"
+            refunds:
+              type: integer
+            refunded:
+              $ref: "#/components/schemas/Amount"
+        agent:
+          type: object
+          description: Воронка агента по нашей базе.
+          required: [orders, orders_paid, payments, revenue]
+          properties:
+            orders:
+              type: integer
+              description: Заказы, по которым агент показал карточку
+            orders_paid:
+              type: integer
+            conversion:
+              type: number
+              description: Доля оплаченных заказов, 0–1
+            payments:
+              type: integer
+              description: Успешные оплаты в ЮKassa, выставленные агентом
+            revenue:
+              $ref: "#/components/schemas/Amount"
+            revenue_share:
+              type: number
+              description: Доля выручки магазина через агента, 0–1
 
     OperationList:
       type: object

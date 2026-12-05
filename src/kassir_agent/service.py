@@ -1587,6 +1587,61 @@ class Concierge:
         fresh.setdefault("llm_history", []).append({"role": "user", "content": note})
         self.store.put("chats", fresh)
 
+    async def merchant_report(self, merchant: MerchantConfig, since: str | None, until: str | None) -> dict:
+        """Отчёт продавцу: деньги — из ЮKassa (get_payments, get_refunds), воронка агента — из нашей базы."""
+        start = parse_dt(since) or now() - timedelta(days=1)
+        end = parse_dt(until) or now()
+        try:
+            payments = await self.gateway.list_payments(merchant, since=start, until=end)
+            refunds = await self.gateway.list_refunds(merchant, since=start, until=end)
+        except PaymentProviderError as exc:
+            raise ApiError(502, "payment_provider_error", str(exc)) from exc
+
+        def total(items: list[dict]) -> Decimal:
+            return sum((to_decimal(it.get("amount") or 0) for it in items), Decimal(0))
+
+        paid = [p for p in payments if p.get("status") == "succeeded"]
+        refunded = [r for r in refunds if r.get("status") == "succeeded"]
+        ours = {
+            p.get("provider_payment_id") or p["id"]
+            for p in self.store.find("payments", "status = 'succeeded'")
+            if p.get("merchant_id") == merchant.id
+        }
+        via_agent = [p for p in paid if str(p.get("id")) in ours]
+        orders = [
+            o
+            for o in self.store.find("orders", "merchant_id = ? AND created_at >= ?", (merchant.id, iso(start)))
+            if parse_dt(o["created_at"]) <= end
+        ]
+        orders_paid = [o for o in orders if to_decimal(o.get("paid_amount") or 0) > 0]
+
+        yookassa = {
+            "payments": len(payments),
+            "payments_succeeded": len(paid),
+            "revenue": amount(total(paid)),
+            "refunds": len(refunded),
+            "refunded": amount(total(refunded)),
+        }
+        if paid:
+            yookassa["average_check"] = amount(total(paid) / len(paid))
+        agent = {
+            "orders": len(orders),
+            "orders_paid": len(orders_paid),
+            "payments": len(via_agent),
+            "revenue": amount(total(via_agent)),
+        }
+        if orders:
+            agent["conversion"] = round(len(orders_paid) / len(orders), 3)
+        if paid and total(paid):
+            agent["revenue_share"] = round(float(total(via_agent) / total(paid)), 3)
+        return {
+            "merchant": merchant.ref(),
+            "since": iso(start),
+            "until": iso(end),
+            "yookassa": yookassa,
+            "agent": agent,
+        }
+
     def spending(self, guest: dict, merchant_id: str) -> dict:
         """Сколько гость потратил у продавца — только по его собственным заказам из нашей базы."""
         orders = self.store.find("orders", "guest_id = ? AND merchant_id = ?", (guest["id"], merchant_id), "created_at")
