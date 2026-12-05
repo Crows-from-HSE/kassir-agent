@@ -20,6 +20,9 @@ uv run kassir-agent    # API на http://localhost:8000/api/v1, Swagger — /api
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
+## Развёртывание
+Docker-образ, `docker compose` с HTTPS и автодеплой из GitHub — [deploy/README.md](deploy/README.md).
+
 ## Что умеет
 - Подбор услуг в чате, расчёт по каталогу продавца, карточка подтверждения, счёт или платёж с чеком через MCP ЮKassa
 - Сам проверяет оплату, оформляет бронь, при отмене делает возврат с чеком по правилам продавца
