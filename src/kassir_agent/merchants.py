@@ -73,6 +73,14 @@ class AgentConfig(BaseModel):
     escalation_contact: str = "администратор"
 
 
+class SubscriptionConfig(BaseModel):
+    """Абонемент: первый платёж сохраняет карту, дальше списание раз в период после подтверждения гостя."""
+
+    enabled: bool = False
+    period_days: int = Field(default=30, ge=1, le=366)
+    categories: list[str] = Field(default_factory=list)  # пусто — любые товары
+
+
 class StaffConfig(BaseModel):
     """Доступ сотрудника продавца: эскалации и журнал операций."""
 
@@ -95,6 +103,7 @@ class MerchantConfig(BaseModel):
     rules: RulesConfig = Field(default_factory=RulesConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     staff: StaffConfig = Field(default_factory=StaffConfig)
+    subscription: SubscriptionConfig = Field(default_factory=SubscriptionConfig)
 
     @property
     def catalog_merchant_id(self) -> str:

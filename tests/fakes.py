@@ -49,6 +49,15 @@ PRODUCTS = {
         ],
         "split_allowed": False,
     },
+    "kids-minecraft": {
+        "id": "kids-minecraft",
+        "title": "Программирование в Minecraft",
+        "category_id": "kids",
+        "availability_type": "on_demand",
+        "pricing_model": "per_item",
+        "price_from": {"value": "8000.00", "currency": "RUB"},
+        "split_allowed": False,
+    },
     "trial-lesson": {
         "id": "trial-lesson",
         "title": "Пробный урок",

@@ -204,6 +204,16 @@ async def cancel_order(order_id: str, guest: Guest, svc: Svc, body: CancelOrderR
     return svc.confirmation_view(conf)
 
 
+@router.get("/subscriptions")
+def list_subscriptions(guest: Guest, svc: Svc, merchant_id: str | None = None) -> dict:
+    return {"items": [svc.subscription_view(sub) for sub in svc.list_subscriptions(guest, merchant_id)]}
+
+
+@router.post("/subscriptions/{subscription_id}/cancel")
+def cancel_subscription(subscription_id: str, guest: Guest, svc: Svc) -> dict:
+    return svc.subscription_view(svc.cancel_subscription(guest, subscription_id))
+
+
 @router.get("/payments/{payment_id}")
 async def get_payment(payment_id: str, guest: Guest, svc: Svc) -> dict:
     return await svc.get_payment(guest, payment_id)
@@ -274,3 +284,15 @@ def reply_as_staff(chat_id: str, body: StaffMessageRequest, merchant: Staff, svc
 @router.post("/staff/merchants/{merchant_id}/escalations/{chat_id}/resolve")
 def resolve_escalation(chat_id: str, merchant: Staff, svc: Svc) -> dict:
     return svc.resolve_escalation(merchant, chat_id)
+
+
+@router.get("/staff/merchants/{merchant_id}/subscriptions")
+def list_staff_subscriptions(merchant: Staff, svc: Svc) -> dict:
+    subs = svc.store.find("subscriptions", "merchant_id = ?", (merchant.id,))
+    return {"items": [svc.subscription_view(sub) for sub in subs]}
+
+
+@router.post("/staff/merchants/{merchant_id}/subscriptions/{subscription_id}/bill", status_code=201)
+async def bill_subscription(subscription_id: str, merchant: Staff, svc: Svc) -> dict:
+    conf = await svc.bill_subscription(svc.staff_subscription(merchant, subscription_id))
+    return svc.confirmation_view(conf)

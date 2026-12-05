@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY, order_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS payments_status ON payments (status);
 CREATE TABLE IF NOT EXISTS refunds (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, merchant_id TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, merchant_id TEXT NOT NULL,
@@ -48,6 +50,7 @@ _INDEXED = {
     "orders": ("guest_id", "merchant_id", "status", "created_at"),
     "payments": ("order_id", "status"),
     "refunds": ("order_id",),
+    "subscriptions": ("guest_id", "merchant_id", "status"),
 }
 
 

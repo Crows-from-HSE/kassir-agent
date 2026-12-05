@@ -87,6 +87,10 @@ tags:
     description: Сбор денег с компании за один заказ. Управляет организатор — гость, который создал заказ.
   - name: Разделение оплаты — участник
     description: Страница сбора по ссылке. Без регистрации и токена — доступ по `public_token` из ссылки.
+  - name: Абонементы
+    description: |
+      Регулярная оплата (например, курс раз в месяц). Первый платёж сохраняет карту по согласию гостя,
+      каждое следующее списание — только после подтверждения карточки `recurring_charge` в чате.
   - name: Сотрудник продавца
     description: |
       Эскалации из чатов и журнал операций ЮKassa. Токен — свой у каждого продавца,
@@ -1166,6 +1170,94 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /subscriptions:
+    get:
+      tags: [Абонементы]
+      operationId: listSubscriptions
+      summary: Мои абонементы
+      parameters:
+        - name: merchant_id
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Абонементы гостя
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /subscriptions/{subscription_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/SubscriptionId"
+    post:
+      tags: [Абонементы]
+      operationId: cancelSubscription
+      summary: Отключить абонемент
+      description: Списаний больше не будет, неподтверждённая карточка продления закрывается. Уже оплаченное не возвращается.
+      responses:
+        "200":
+          description: Абонемент отключён
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subscription"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/subscriptions:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Сотрудник продавца]
+      operationId: listStaffSubscriptions
+      summary: Абонементы продавца
+      security:
+        - staffToken: []
+      responses:
+        "200":
+          description: Абонементы
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SubscriptionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/subscriptions/{subscription_id}/bill:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/SubscriptionId"
+    post:
+      tags: [Сотрудник продавца]
+      operationId: billSubscription
+      summary: Предложить продление сейчас
+      description: |
+        Выставляет гостю в чат карточку `recurring_charge`, не дожидаясь даты списания (то же делает планировщик в срок).
+        Деньги спишутся, только когда гость подтвердит. Если карточка уже ждёт решения — вернётся она же.
+      security:
+        - staffToken: []
+      responses:
+        "201":
+          description: Карточка продления
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Confirmation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
 components:
   securitySchemes:
     guestToken:
@@ -1178,6 +1270,13 @@ components:
       description: Токен сотрудника продавца из переменной окружения, имя которой задано в `staff.token_env` конфига продавца.
 
   parameters:
+    SubscriptionId:
+      name: subscription_id
+      in: path
+      required: true
+      schema:
+        type: string
+        example: sub_8Hq2Lm
     MerchantId:
       name: merchant_id
       in: path
@@ -1956,6 +2055,9 @@ components:
         split_id:
           type: string
           description: Если заказ оплачивается вскладчину.
+        subscription_id:
+          type: string
+          description: Если заказ — первый платёж или продление абонемента.
         chat_id:
           type: string
           description: Чат, в котором оформлен заказ.
@@ -2501,6 +2603,49 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Operation"
+
+    Subscription:
+      type: object
+      required: [id, merchant, title, status, amount, period_days, created_at]
+      properties:
+        id:
+          type: string
+          example: sub_8Hq2Lm
+        merchant:
+          $ref: "#/components/schemas/MerchantRef"
+        title:
+          type: string
+          example: "Абонемент: Программирование в Minecraft"
+        status:
+          type: string
+          enum: [active, canceled]
+        amount:
+          $ref: "#/components/schemas/Amount"
+        period_days:
+          type: integer
+          example: 30
+        next_charge_at:
+          type: string
+          format: date-time
+          description: Когда предложим следующее списание. Только у активных.
+        last_charged_at:
+          type: string
+          format: date-time
+        canceled_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    SubscriptionList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Subscription"
 
     Error:
       type: object

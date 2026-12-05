@@ -322,6 +322,7 @@ class FakeGateway:
         self.receipts: list[dict] = []
         self.calls: list[tuple[str, dict]] = []
         self.fail_next: str | None = None
+        self.save_method: set[str] = set()
 
     def _maybe_fail(self, tool: str) -> None:
         if self.fail_next == tool:
@@ -339,11 +340,14 @@ class FakeGateway:
                     "description": description,
                     "receipt": receipt,
                     "payment_method_id": payment_method_id,
+                    "save_payment_method": save_payment_method,
                 },
             )
         )
         self._maybe_fail("create_payment")
         pid = "fake-" + new_id("pay", 12)
+        if save_payment_method == "required":
+            self.save_method.add(pid)
         status = "succeeded" if payment_method_id else "pending"
         info = PaymentInfo(
             id=pid,
@@ -387,6 +391,8 @@ class FakeGateway:
             p = self.payments[object_id]
             if p.status == "pending":
                 p.status, p.method, p.paid_at = "succeeded", "bank_card", iso(now())
+                if object_id in self.save_method:
+                    p.payment_method_id = "fake-pm-" + new_id("card", 10)
                 self._succeed_receipts(object_id)
             return True
         if object_id in self.invoices:

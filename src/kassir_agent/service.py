@@ -293,7 +293,7 @@ class Concierge:
             "can_split": False,
             "updated_at": order["updated_at"],
         }
-        for key in ("delivery", "split_id", "chat_id"):
+        for key in ("delivery", "split_id", "chat_id", "subscription_id"):
             if order.get(key):
                 view[key] = order[key]
         return view
@@ -361,8 +361,12 @@ class Concierge:
         delivery: dict | None,
         title: str | None,
         comment: str | None,
+        subscription: dict | None = None,
     ) -> dict:
-        """Расчёт в каталоге → заказ awaiting_confirmation → карточка подтверждения. Вызывает агент."""
+        """Расчёт в каталоге → заказ awaiting_confirmation → карточка подтверждения. Вызывает агент.
+
+        `subscription` — план абонемента ({"period_days": 30}): первый платёж сохранит карту для следующих списаний.
+        """
         if not guest.get("name"):
             raise ToolUserError("Спросите имя гостя и сохраните его через save_guest_info — оно нужно для брони")
         need = merchant.rules.require_contact
@@ -420,6 +424,8 @@ class Concierge:
             order["delivery"] = {k: v for k, v in delivery.items() if v}
         if comment:
             order["comment"] = comment[:300]
+        if subscription:
+            order["subscription_plan"] = subscription
         self.store.put("orders", order)
 
         warnings = list(quote.get("warnings") or [])
@@ -434,6 +440,14 @@ class Concierge:
             expires = valid_until
         if total == 0:
             action = "create_booking"  # бесплатная запись: платежа не будет
+        elif subscription:
+            action = "create_payment"  # сохранить карту можно только при платеже, не при счёте
+            warnings.insert(
+                0,
+                f"Это абонемент: карта сохранится, и раз в {subscription['period_days']} дн. мы будем предлагать "
+                f"списание {human(total)}. Каждое списание — только после вашего подтверждения в чате, "
+                "отключить абонемент можно в любой момент",
+            )
         else:
             action = "create_invoice" if merchant.yookassa.payment_mode == "invoice" else "create_payment"
         conf = {
@@ -488,7 +502,20 @@ class Concierge:
         order = self.store.get("orders", conf.get("order_id") or "")
         if order and order["status"] == "awaiting_confirmation":
             self._touch(order, status="canceled")
+        self._subscription_card_closed(conf)
         return updated
+
+    def _subscription_card_closed(self, conf: dict) -> None:
+        """Продление отклонили или карточка истекла — следующая попытка через сутки, а не на каждом опросе."""
+        if conf.get("action") != "recurring_charge":
+            return
+        order = self.store.get("orders", conf.get("order_id") or "")
+        sub = self.store.get("subscriptions", (order or {}).get("subscription_id") or "")
+        if sub and sub.get("pending_confirmation_id") == conf["id"]:
+            sub.pop("pending_confirmation_id")
+            if sub["status"] == "active":
+                sub["next_charge_at"] = iso(now() + timedelta(days=1))
+            self.store.put("subscriptions", sub)
 
     # ------------------------------------------------------------ подтверждение
 
@@ -511,8 +538,13 @@ class Concierge:
                 raise conflict("confirmation_already_decided", "По этой карточке уже принято решение")
             messages = []
             order = self.store.get("orders", conf["order_id"])
+            self._subscription_card_closed(conf)
             if conf["action"] == "cancel_order":
                 text = "Хорошо, заказ остаётся в силе."
+            elif conf["action"] == "recurring_charge":
+                if order and order["status"] == "awaiting_confirmation":
+                    self._touch(order, status="canceled")
+                text = "Хорошо, не списываю. Напомню завтра; отключить абонемент можно в любой момент."
             else:
                 if order and order["status"] == "awaiting_confirmation":
                     self._touch(order, status="canceled")
@@ -530,7 +562,7 @@ class Concierge:
         order = self.store.get("orders", conf["order_id"])
         try:
             async with self._order_locks[order["id"]]:
-                if conf["action"] in ("create_invoice", "create_payment", "create_booking"):
+                if conf["action"] in ("create_invoice", "create_payment", "create_booking", "recurring_charge"):
                     result = await self._approve_payment(conf, order, merchant, chat)
                 elif conf["action"] == "cancel_order":
                     result = await self._approve_cancel(conf, order, merchant, chat)
@@ -609,6 +641,18 @@ class Concierge:
             await self.catalogs.for_merchant(merchant).release_hold(hold["id"])
             raise
         self._touch(order, status="awaiting_payment")
+        if order.get("subscription_id"):
+            # Списание с сохранённой карты: ссылки нет, итог придёт после проверки статуса.
+            payment = self.store.get("payments", order["payment_ids"][-1])
+            self._spawn(self._refresh_quietly(payment))
+            messages = []
+            if chat:
+                messages.append(
+                    self.add_message(
+                        chat, "agent", f"Списываю {human(total)} с сохранённой карты — сообщу, как пройдёт."
+                    )
+                )
+            return {"order": self.order_summary(order), "messages": messages}
         messages = []
         if chat:
             word = "Счёт" if merchant.yookassa.payment_mode == "invoice" else "Ссылка на оплату"
@@ -638,7 +682,22 @@ class Concierge:
         total = to_decimal(order["total"])
         description = f"Заказ {order['number']}: {order['title']}"
         expires = link_expiry(merchant)
-        if merchant.yookassa.payment_mode == "invoice":
+        subscription = (
+            self.store.get("subscriptions", order["subscription_id"]) if order.get("subscription_id") else None
+        )
+        if subscription:
+            if subscription["status"] != "active" or not subscription.get("payment_method_id"):
+                raise PaymentProviderError("Абонемент отключён или карта не сохранена")
+            info = await self.gateway.create_payment(
+                merchant,
+                total=total,
+                description=description,
+                receipt=receipt,
+                payment_method_id=subscription["payment_method_id"],
+            )
+            # Статус всегда сверяем отдельно: даже мгновенный succeeded должен пройти через _on_paid (бронь, чек).
+            payment = {"id": info.id, "kind": "recurring", "status": "pending"}
+        elif merchant.yookassa.payment_mode == "invoice" and not order.get("subscription_plan"):
             cart = [
                 {"description": it["description"], "price": it["amount"], "quantity": it["quantity"]}
                 for it in receipt_lines(merchant, order["items"])
@@ -654,7 +713,13 @@ class Concierge:
                 "expires_at": info.expires_at or iso(expires),
             }
         else:
-            info = await self.gateway.create_payment(merchant, total=total, description=description, receipt=receipt)
+            info = await self.gateway.create_payment(
+                merchant,
+                total=total,
+                description=description,
+                receipt=receipt,
+                save_payment_method="required" if order.get("subscription_plan") else None,
+            )
             payment = {
                 "id": info.id,
                 "kind": "payment",
@@ -672,6 +737,8 @@ class Concierge:
         self.store.put("payments", payment)
         order.setdefault("payment_ids", []).append(payment["id"])
         self._touch(order)
+        if subscription:
+            return {"payment_id": payment["id"], "amount": payment["amount"]}
         if not payment.get("payment_url"):
             raise PaymentProviderError("ЮKassa не вернула ссылку на оплату")
         return {
@@ -687,6 +754,10 @@ class Concierge:
         async with self._order_locks[order_id]:
             if order["status"] != "awaiting_payment":
                 raise conflict("wrong_order_status", "Заказ не ждёт оплаты")
+            if order.get("subscription_id"):
+                raise conflict(
+                    "wrong_order_status", "Списание по абонементу идёт без ссылки — попросите новую карточку"
+                )
             for p in self.store.find("payments", "order_id = ? AND status = 'pending'", (order_id,)):
                 p = await self.refresh_payment(p)
                 order = self.store.get("orders", order_id)
@@ -762,10 +833,16 @@ class Concierge:
         order = self.store.get("orders", payment["order_id"])
         chat = self.store.get("chats", order.get("chat_id") or "")
         if chat and order["status"] == "awaiting_payment":
+            text = (
+                "Списание с сохранённой карты не прошло. Можно оплатить этот период разово по ссылке "
+                "или отключить абонемент."
+                if order.get("subscription_id")
+                else "Оплата не прошла или ссылка истекла. Могу выставить новую ссылку."
+            )
             self.add_message(
                 chat,
                 "agent",
-                "Оплата не прошла или ссылка истекла. Могу выставить новую ссылку.",
+                text,
                 [
                     {
                         "type": "payment_status",
@@ -849,6 +926,7 @@ class Concierge:
 
             self._touch(order, status="paid", booking_id=booking.get("id"))
             receipt_note = await self._receipt_note(merchant, provider_payment_id, order)
+            receipt_note += self._after_subscription_payment(order, payment)
             if chat:
                 text = f"Оплата {human(payment['amount'])} прошла. Заказ {order['number']} подтверждён.{receipt_note}"
                 self.add_message(
@@ -872,6 +950,7 @@ class Concierge:
         return f" Чек отправим на {target}." if target else ""
 
     async def poll_payments(self) -> None:
+        await self.bill_due_subscriptions()
         for payment in self.store.find("payments", "status IN ('pending', 'waiting_for_capture')"):
             try:
                 await self.refresh_payment(payment)
@@ -995,6 +1074,178 @@ class Concierge:
         refunded = to_decimal(order["refunded_amount"]) + to_decimal(info.amount)
         self._touch(order, refunded_amount=amount(refunded))
         return refund
+
+    # --------------------------------------------------------------- абонементы
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _refresh_quietly(self, payment: dict) -> None:
+        try:
+            await self.refresh_payment(payment)
+        except Exception:
+            log.exception("refresh %s failed", payment["id"])
+
+    async def propose_subscription(
+        self, chat: dict, guest: dict, merchant: MerchantConfig, product_id: str, variant_id: str | None, title: str
+    ) -> dict:
+        plan = merchant.subscription
+        if not plan.enabled:
+            raise ToolUserError("У этого продавца нет абонементов")
+        product = await self.catalogs.for_merchant(merchant).get_product(product_id)
+        if plan.categories and product.get("category_id") not in plan.categories:
+            raise ToolUserError(
+                "Этот товар не продаётся абонементом. Подойдут категории: " + ", ".join(plan.categories)
+            )
+        active = self.store.find(
+            "subscriptions", "guest_id = ? AND merchant_id = ? AND status = 'active'", (guest["id"], merchant.id)
+        )
+        if any(sub["product_id"] == product_id for sub in active):
+            raise ToolUserError("У гостя уже есть активный абонемент на это. Покажи его через my_subscriptions")
+        item = {"product_id": product_id, "quantity": 1}
+        if variant_id:
+            item["variant_id"] = variant_id
+        return await self.propose_order(
+            chat, guest, merchant, [item], None, title, None, subscription={"period_days": plan.period_days}
+        )
+
+    def _after_subscription_payment(self, order: dict, payment: dict) -> str:
+        """После оплаты: первый платёж создаёт абонемент, повторный двигает дату следующего списания."""
+        if order.get("subscription_id"):
+            sub = self.store.get("subscriptions", order["subscription_id"])
+            sub["next_charge_at"] = iso(now() + timedelta(days=sub["period_days"]))
+            sub["last_charged_at"] = iso(now())
+            sub.pop("pending_confirmation_id", None)
+            sub.setdefault("order_ids", []).append(order["id"])
+            self.store.put("subscriptions", sub)
+            return f" Абонемент продлён, следующее списание — {sub['next_charge_at'][:10]}."
+        plan = order.get("subscription_plan")
+        if not plan:
+            return ""
+        method_id = payment.get("payment_method_id")
+        if not method_id:
+            return " Карту сохранить не удалось — следующий месяц оплатите по ссылке."
+        line = order["items"][0]
+        sub = {
+            "id": new_id("sub"),
+            "guest_id": order["guest_id"],
+            "merchant_id": order["merchant_id"],
+            "chat_id": order.get("chat_id"),
+            "status": "active",
+            "title": order["title"],
+            "product_id": line["product_id"],
+            "variant_id": line.get("variant_id"),
+            "amount": order["total"],
+            "period_days": plan["period_days"],
+            "payment_method_id": method_id,
+            "created_at": iso(now()),
+            "next_charge_at": iso(now() + timedelta(days=plan["period_days"])),
+            "order_ids": [order["id"]],
+            "contact": order.get("contact"),
+        }
+        self.store.put("subscriptions", sub)
+        self._touch(order, subscription_id=sub["id"])
+        return f" Абонемент оформлен, следующее списание — {sub['next_charge_at'][:10]}, после вашего подтверждения."
+
+    def subscription_view(self, sub: dict) -> dict:
+        view = {
+            "id": sub["id"],
+            "merchant": self.merchant(sub["merchant_id"]).ref(),
+            "title": sub["title"],
+            "status": sub["status"],
+            "amount": sub["amount"],
+            "period_days": sub["period_days"],
+            "created_at": sub["created_at"],
+        }
+        if sub["status"] == "active":
+            view["next_charge_at"] = sub["next_charge_at"]
+        for key in ("last_charged_at", "canceled_at"):
+            if sub.get(key):
+                view[key] = sub[key]
+        return view
+
+    def list_subscriptions(self, guest: dict, merchant_id: str | None = None) -> list[dict]:
+        where, params = "guest_id = ?", [guest["id"]]
+        if merchant_id:
+            where += " AND merchant_id = ?"
+            params.append(merchant_id)
+        return self.store.find("subscriptions", where, tuple(params))
+
+    def cancel_subscription(self, guest: dict, subscription_id: str) -> dict:
+        sub = self.store.get("subscriptions", subscription_id)
+        if not sub or sub["guest_id"] != guest["id"]:
+            raise not_found("Абонемент не найден")
+        if sub["status"] == "active":
+            sub |= {"status": "canceled", "canceled_at": iso(now())}
+            pending = sub.pop("pending_confirmation_id", None)
+            self.store.put("subscriptions", sub)
+            conf = self.store.get("confirmations", pending) if pending else None
+            if conf and conf["status"] == "pending":
+                self._expire_confirmation(conf)
+            chat = self.store.get("chats", sub.get("chat_id") or "")
+            if chat:
+                self._remember(chat, f"[система] Абонемент «{sub['title']}» отключён, списаний больше не будет.")
+        return sub
+
+    async def bill_subscription(self, sub: dict) -> dict:
+        """Карточка «списать за следующий период». Без подтверждения гостя денег не берём."""
+        if sub["status"] != "active":
+            raise conflict("wrong_subscription_status", "Абонемент отключён")
+        pending = self.store.get("confirmations", sub.get("pending_confirmation_id") or "")
+        if pending and pending["status"] == "pending" and parse_dt(pending["expires_at"]) < now():
+            self._expire_confirmation(pending)
+            pending = None
+        if pending and pending["status"] in ("pending", "processing"):
+            return pending
+        merchant = self.merchant(sub["merchant_id"])
+        chat = self.store.get("chats", sub.get("chat_id") or "")
+        guest = self.store.get("guests", sub["guest_id"])
+        if not chat or not guest:
+            raise conflict("wrong_subscription_status", "Нет чата, чтобы спросить гостя")
+        item = {"product_id": sub["product_id"], "quantity": 1}
+        if sub.get("variant_id"):
+            item["variant_id"] = sub["variant_id"]
+        try:
+            conf = await self.propose_order(
+                chat, guest, merchant, [item], None, f"{sub['title']}: следующий период", None
+            )
+        except ToolUserError as exc:
+            raise conflict("wrong_subscription_status", str(exc)) from exc
+        order = self.store.get("orders", conf["order_id"])
+        self._touch(order, subscription_id=sub["id"])
+        conf["action"] = "recurring_charge"
+        conf["warnings"] = [
+            f"Спишем {human(conf['total'])} с сохранённой карты, ничего вводить не нужно",
+            "Если не хотите продлевать — нажмите «Отмена» или попросите отключить абонемент",
+        ]
+        self.store.put("confirmations", conf)
+        sub["pending_confirmation_id"] = conf["id"]
+        self.store.put("subscriptions", sub)
+        self.add_message(
+            chat,
+            "agent",
+            f"Пора продлить «{sub['title']}». Подтвердите списание за следующий период.",
+            [{"type": "confirmation", "confirmation": self.confirmation_view(conf)}],
+        )
+        self._remember(chat, f"[система] Предложено продление абонемента «{sub['title']}» на {human(conf['total'])}.")
+        return conf
+
+    async def bill_due_subscriptions(self) -> None:
+        moment = iso(now())
+        for sub in self.store.find("subscriptions", "status = 'active'"):
+            if sub["next_charge_at"] <= moment:
+                try:
+                    await self.bill_subscription(sub)
+                except (ApiError, CatalogError) as exc:
+                    log.warning("bill subscription %s: %s", sub["id"], exc)
+
+    def staff_subscription(self, merchant: MerchantConfig, subscription_id: str) -> dict:
+        sub = self.store.get("subscriptions", subscription_id)
+        if not sub or sub["merchant_id"] != merchant.id:
+            raise not_found("Абонемент не найден")
+        return sub
 
     # ------------------------------------------------------- эскалация и сотрудник
 

@@ -155,6 +155,24 @@ TOOLS: list[dict] = [
         },
         ["items", "title"],
     ),
+    _fn(
+        "propose_subscription",
+        "Оформить абонемент (ежемесячная оплата курса): карточка первого платежа с согласием сохранить карту. "
+        "Следующие списания — только после подтверждения гостя.",
+        {
+            "product_id": {"type": "string"},
+            "variant_id": {"type": "string"},
+            "title": {"type": "string", "description": "Например «Абонемент: Программирование в Minecraft»"},
+        },
+        ["product_id", "title"],
+    ),
+    _fn("my_subscriptions", "Абонементы гостя: статус, сумма, дата следующего списания.", {}),
+    _fn(
+        "cancel_subscription",
+        "Отключить абонемент гостя. Вызывай, только когда гость прямо попросил отключить.",
+        {"subscription_id": {"type": "string"}},
+        ["subscription_id"],
+    ),
     _fn("my_orders", "Заказы этого гостя у продавца: номер, статус, суммы.", {}),
     _fn(
         "check_payment",
@@ -369,3 +387,26 @@ class ToolExecutor:
             "contact": turn.merchant.agent.escalation_contact,
             "note": "Скажи гостю, что вопрос передан сотруднику и ответ появится в этом чате.",
         }
+
+    async def _t_propose_subscription(
+        self, turn: Turn, product_id: str, title: str, variant_id: str | None = None
+    ) -> dict:
+        conf = await self.c.propose_subscription(turn.chat, turn.guest, turn.merchant, product_id, variant_id, title)
+        turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
+        return {
+            "confirmation_shown": True,
+            "total": conf["total"]["value"],
+            "warnings": conf["warnings"],
+            "note": "Гость сам подтвердит первый платёж на карточке. Сумму в тексте не дублируй.",
+        }
+
+    async def _t_my_subscriptions(self, turn: Turn) -> dict:
+        subs = self.c.list_subscriptions(turn.guest, turn.merchant.id)
+        return {"subscriptions": [self.c.subscription_view(sub) for sub in subs]}
+
+    async def _t_cancel_subscription(self, turn: Turn, subscription_id: str) -> dict:
+        sub = self.c.store.get("subscriptions", subscription_id)
+        if not sub or sub["merchant_id"] != turn.merchant.id:
+            return {"error": "Абонемент не найден у этого гостя"}
+        sub = self.c.cancel_subscription(turn.guest, subscription_id)
+        return {"canceled": True, "subscription": self.c.subscription_view(sub)}
