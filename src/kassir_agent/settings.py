@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # MCP ЮKassa. Токены — по продавцу, в переменных, имена которых указаны в конфиге продавца.
     mcp_url: str = "https://mcp.yookassa.ru/hackathon"
     mcp_timeout_seconds: float = 30.0
+    # Интерфейс для выхода к ЮKassa мимо VPN (en0 на macOS). Пусто — обычный маршрут.
+    mcp_bind_interface: str | None = None
     # fake — платежи имитируются локально (разработка без токена и для тестов).
     payments_backend: str = Field(default="mcp", pattern="^(mcp|fake)$")
 

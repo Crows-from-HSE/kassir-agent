@@ -48,7 +48,11 @@ def build_concierge(
             gateway = FakeGateway(settings.public_base_url)
         else:
             gateway = YooKassaMcpGateway(
-                settings.mcp_url, settings.secret, timeout=settings.mcp_timeout_seconds, log_operation=log_operation
+                settings.mcp_url,
+                settings.secret,
+                timeout=settings.mcp_timeout_seconds,
+                log_operation=log_operation,
+                bind_interface=settings.mcp_bind_interface,
             )
     if not isinstance(gateway, YooKassaMcpGateway):
         gateway = LoggingGateway(gateway, log_operation)

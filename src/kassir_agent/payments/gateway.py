@@ -18,6 +18,7 @@ from kassir_agent.ids import iso, new_id, now
 from kassir_agent.merchants import MerchantConfig
 from kassir_agent.money import amount
 from kassir_agent.payments.mcp_client import McpClient, McpError, McpToolError
+from kassir_agent.payments.network import InterfaceError, make_http_client
 
 log = logging.getLogger(__name__)
 
@@ -136,12 +137,14 @@ class YooKassaMcpGateway:
         *,
         timeout: float = 30.0,
         log_operation: OperationLogger | None = None,
+        bind_interface: str | None = None,
     ):
         self._url = url
         self._token_lookup = token_lookup
         self._timeout = timeout
         self._clients: dict[str, McpClient] = {}
         self._log_operation = log_operation
+        self._bind_interface = bind_interface
 
     def _client(self, merchant: MerchantConfig) -> McpClient:
         client = self._clients.get(merchant.id)
@@ -151,7 +154,11 @@ class YooKassaMcpGateway:
                 raise PaymentProviderError(
                     f"Для продавца {merchant.id} не задан токен MCP ЮKassa ({merchant.yookassa.mcp_token_env})"
                 )
-            client = McpClient(self._url, token, timeout=self._timeout)
+            try:
+                http = make_http_client(self._timeout, self._bind_interface)
+            except InterfaceError as exc:
+                raise PaymentProviderError(f"Нет сети для выхода к ЮKassa: {exc}") from exc
+            client = McpClient(self._url, token, timeout=self._timeout, http=http)
             self._clients[merchant.id] = client
         return client
 
@@ -206,6 +213,8 @@ class YooKassaMcpGateway:
             raise PaymentProviderError(f"ЮKassa отклонила операцию: {exc.message[:200]}") from exc
         except McpError as exc:
             error = str(exc)
+            # Сеть могла смениться (другой IP у интерфейса) — следующий вызов создаст клиента заново.
+            self._clients.pop(merchant.id, None)
             raise PaymentProviderError("Платёжный сервис временно недоступен, попробуйте позже") from exc
         finally:
             if self._log_operation:
