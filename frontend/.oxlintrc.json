@@ -1,0 +1,40 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "perf": "warn",
+    "style": "off",
+    "pedantic": "off",
+    "restriction": "off",
+    "nursery": "off"
+  },
+  "plugins": ["react", "typescript", "unicorn", "import", "jsx-a11y", "promise"],
+  "env": {
+    "browser": true,
+    "es2024": true
+  },
+  "rules": {
+    "no-console": ["warn", { "allow": ["error", "warn"] }],
+    "eqeqeq": ["error", "smart"],
+    "prefer-const": "warn",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "warn",
+    "react/react-in-jsx-scope": "off",
+    "import/no-unassigned-import": "off",
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "react/jsx-key": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "import/no-cycle": "warn",
+    "import/no-duplicates": "warn",
+    "no-debugger": "error"
+  },
+  "ignorePatterns": [
+    "dist/**",
+    "coverage/**",
+    "src/shared/api/schema.d.ts",
+    "docs/**",
+    "node_modules/**"
+  ]
+}
