@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,7 +11,8 @@ import pytest
 
 from kassir_agent.merchants import MerchantRegistry
 from kassir_agent.money import to_decimal
-from kassir_agent.payments.gateway import PaymentProviderError, YooKassaMcpGateway
+from kassir_agent.payments import gateway as gateway_module
+from kassir_agent.payments.gateway import PaymentOutcomeUnknown, PaymentProviderError, YooKassaMcpGateway
 from kassir_agent.payments.mcp_client import McpClient
 from kassir_agent.payments.receipts import ReceiptError, build_receipt, build_refund_receipt, customer_block
 from tests.fakes import FakeMcpServer
@@ -54,7 +56,6 @@ async def test_mcp_create_payment(sse: bool):
 async def test_mcp_shapes_amount_as_string_and_drops_unknown():
     server = FakeMcpServer(amount_as_string=True)
     gw = gateway_for(server)
-    from datetime import UTC, datetime
 
     await gw.create_invoice(
         HOTEL,
@@ -77,6 +78,92 @@ async def test_mcp_tool_error_becomes_provider_error():
     with pytest.raises(PaymentProviderError, match="receipt is required"):
         await gw.create_payment(HOTEL, total="100", description="fail", receipt=None)
     assert logs[-1][4] == "receipt is required"
+
+
+@pytest.fixture
+def lossy(monkeypatch):
+    """Шлюз против фейкового MCP, который переживает пересоздание клиента после сбоя."""
+    server = FakeMcpServer()
+    monkeypatch.setattr(
+        gateway_module,
+        "make_http_client",
+        lambda *a, **k: httpx.AsyncClient(transport=httpx.MockTransport(server.handler)),
+    )
+    gw = gateway_for(server)
+    gw.retry_delay = 0
+    return server, gw
+
+
+def _count(server: FakeMcpServer, tool: str) -> int:
+    return sum(1 for name, _ in server.calls if name == tool)
+
+
+async def test_payment_link_retried_once_after_timeout(lossy):
+    server, gw = lossy
+    server.unavailable["create_payment"] = 1
+    info = await gw.create_payment(HOTEL, total="100", description="Заказ PH-1001", receipt={"items": []})
+    assert info.id == "pay-1" and _count(server, "create_payment") == 1
+
+
+async def test_invoice_retried_once_then_gives_up(lossy):
+    server, gw = lossy
+    server.unavailable["create_invoice"] = 2
+    with pytest.raises(PaymentOutcomeUnknown):
+        await gw.create_invoice(
+            HOTEL, total="100", description="Счёт", cart=[], expires_at=datetime(2026, 12, 6, tzinfo=UTC), receipt=None
+        )
+
+
+async def test_refund_lost_response_found_in_list_not_repeated(lossy):
+    server, gw = lossy
+    server.lose_response.add("create_refund")
+    info = await gw.create_refund(HOTEL, payment_id="pay-9", total="1500", description="Отмена", receipt=None)
+    assert info.id == "rfd-1" and info.amount["value"] == "1500.00"
+    assert _count(server, "create_refund") == 1  # второго возврата нет
+    assert _count(server, "get_refunds") == 1
+
+
+async def test_refund_not_reached_is_not_retried(lossy):
+    server, gw = lossy
+    server.unavailable["create_refund"] = 1
+    with pytest.raises(PaymentOutcomeUnknown, match="сотрудник проверит"):
+        await gw.create_refund(HOTEL, payment_id="pay-9", total="1500", description="Отмена", receipt=None)
+    assert _count(server, "create_refund") == 0 and server.refunds == []
+    assert _count(server, "get_refunds") == 2  # список мог отстать — смотрим дважды
+
+
+async def test_refund_of_same_amount_earlier_is_not_mistaken(lossy):
+    server, gw = lossy
+    server.refunds.append(
+        {
+            "id": "rfd-old",
+            "payment_id": "pay-9",
+            "status": "succeeded",
+            "amount": {"value": "1500.00", "currency": "RUB"},
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    server.unavailable["create_refund"] = 1
+    with pytest.raises(PaymentOutcomeUnknown):
+        await gw.create_refund(HOTEL, payment_id="pay-9", total="1500", description="Отмена", receipt=None)
+
+
+async def test_autopayment_lost_response_found_in_list_not_repeated(lossy):
+    server, gw = lossy
+    server.lose_response.add("create_payment")
+    info = await gw.create_payment(
+        HOTEL, total="2900", description="Абонемент, декабрь", receipt=None, payment_method_id="pm-1"
+    )
+    assert info.id == "pay-1" and info.status == "succeeded"
+    assert _count(server, "create_payment") == 1
+
+
+async def test_autopayment_not_reached_is_not_retried(lossy):
+    server, gw = lossy
+    server.unavailable["create_payment"] = 1
+    with pytest.raises(PaymentOutcomeUnknown):
+        await gw.create_payment(HOTEL, total="2900", description="Абонемент", receipt=None, payment_method_id="pm-1")
+    assert _count(server, "create_payment") == 0
 
 
 async def test_mcp_missing_token():
