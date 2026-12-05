@@ -1,0 +1,50 @@
+# Парк-отель: ужин в номер, спа, прокат, беседки.
+id: park-hotel
+name: Парк-отель (демо)
+short_description: Ресторан, спа, прокат и беседки
+description: >-
+  Загородный парк-отель. Закажем ужин в номер, запишем в спа, выдадим велосипеды,
+  забронируем беседку.
+timezone: Europe/Moscow
+order_prefix: PH
+
+catalog:
+  merchant_id: park-hotel
+  token_env: CATALOG_SERVICE_TOKEN
+
+yookassa:
+  mcp_token_env: MCP_TOKEN_PARK_HOTEL
+  payment_mode: invoice
+  link_ttl_minutes: 30
+
+receipt:
+  enabled: true
+  tax_system_code: 2        # УСН «доходы»
+  vat_code: 1               # без НДС
+  payment_subject: service
+  payment_mode: full_payment
+  products:
+    wine-bottle: {payment_subject: commodity}
+    tea-ceremony-plus: {payment_subject: commodity}
+
+widget:
+  title: Консьерж парк-отеля
+  greeting: Здравствуйте! Подскажу с ужином, спа, прокатом и беседками.
+  primary_color: "#2e7d32"
+  position: right
+  quick_replies: [Ужин в номер, Записаться в спа, Беседка на компанию, Велосипеды]
+  allowed_origins: ["http://localhost:5173"]
+
+rules:
+  max_order_total: 50000
+  confirmation_ttl_minutes: 15
+  hold_ttl_minutes: 15
+  require_contact: any
+
+agent:
+  persona: Консьерж загородного парк-отеля, говорит коротко и по-доброму
+  instructions:
+    - Для ужина и заказов в номер уточни номер комнаты и время доставки.
+    - Для спа и беседок сначала проверь свободное время через get_slots.
+    - Алкоголь не предлагай сам, только если гость попросил.
+  escalation_contact: ресепшен отеля

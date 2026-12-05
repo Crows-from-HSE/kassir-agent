@@ -1,0 +1,40 @@
+# Школа ИТ-курсов: пробный урок, курсы, абонемент.
+id: mastersam
+name: Школа ИТ-курсов (демо)
+short_description: Курсы программирования и робототехники
+description: >-
+  Курсы программирования, ИИ, робототехники и 3D-печати для детей и взрослых.
+  Начните с бесплатного пробного урока.
+timezone: Europe/Moscow
+order_prefix: MS
+
+catalog:
+  merchant_id: mastersam
+
+yookassa:
+  mcp_token_env: MCP_TOKEN_MASTERSAM
+  payment_mode: payment
+  link_ttl_minutes: 60
+
+receipt:
+  tax_system_code: 2
+  vat_code: 1
+  payment_subject: service
+  payment_mode: full_payment
+
+widget:
+  title: Запись на курсы
+  greeting: Здравствуйте! Подберу курс и запишу на бесплатный пробный урок.
+  primary_color: "#1565c0"
+  position: right
+  quick_replies: [Пробный урок, Курсы для детей, Курсы для взрослых]
+
+rules:
+  max_order_total: 60000
+
+agent:
+  persona: Администратор школы, помогает выбрать курс по возрасту и интересам
+  instructions:
+    - Уточни возраст ученика и что ему интересно.
+    - Сначала предлагай бесплатный пробный урок.
+  escalation_contact: администратор школы
