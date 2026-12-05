@@ -40,6 +40,12 @@
 Проверено на живом тестовом магазине: счёт → оплата → бронь → чек с ФД → отмена с возвратом; абонемент с сохранением карты и продлением.
 
 ## Подключить продавца
+Быстрый путь — две команды:
+```bash
+uv run kassir-agent new-merchant bakery --name "Пекарня у дома" --prefix BK   # конфиг из шаблона
+uv run kassir-agent check-merchant bakery                                  # токен MCP, инструменты ЮKassa, каталог
+```
+
 1. **Конфиг** `merchants/<id>.yaml`: название, виджет, налоги для чеков, правила, имя переменной с токеном MCP. Пример — [merchants/park-hotel.yaml](merchants/park-hotel.yaml).
 2. **Каталог** продавца за контрактом [docs/api/catalog-api.yaml](docs/api/catalog-api.yaml): поиск, наличие, расчёт, резерв, бронь. Демо-реализация — [kassir-demo-api/](kassir-demo-api/).
 3. **Строка на сайте:**
