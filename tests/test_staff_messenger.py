@@ -57,6 +57,7 @@ def tg(env: Env):
             {"callback_query": {"id": "cb", "from": {"id": abs(peer)}, "data": data, "message": {"chat": {"id": peer}}}}
         )
 
+    env.tg_channel = channel
     return api, text, press
 
 
@@ -92,7 +93,60 @@ def test_guest_cannot_resolve(env: Env, tg):
     assert env.concierge.store.get("chats", chat_id)["escalation"]["status"] == "open"
 
 
+def tg_flush(env: Env):
+    return env.tg_channel.flush
+
+
 def test_whoami(env: Env, tg):
     api, text, _ = tg
     text(STAFF, "/whoami")
     assert str(STAFF) in api.to(STAFF)[-1]["text"]
+
+
+def canceled_with_fee(env: Env) -> tuple[dict, dict]:
+    """Оплаченный заказ, отменённый по правилам с удержанием 20%."""
+    from tests.test_flow import open_chat, pay, propose
+
+    env.catalog.fee_percent = 20
+    auth = env.guest()
+    chat = open_chat(env)["chat"]
+    conf = propose(env, chat["id"])
+    _, result = env.call(
+        "POST", f"/confirmations/{conf['id']}", "/confirmations/{confirmation_id}", json={"decision": "approve"}
+    )
+    pay(env, result["payment_link"]["payment_id"])
+    _, cancel = env.call("POST", f"/orders/{conf['order_id']}/cancel", "/orders/{order_id}/cancel")
+    env.call("POST", f"/confirmations/{cancel['id']}", "/confirmations/{confirmation_id}", json={"decision": "approve"})
+    guest = env.concierge.guest_by_token(auth["access_token"])
+    return guest, env.concierge.store.get("orders", conf["order_id"])
+
+
+def test_refund_exception_approved_by_staff(env: Env, tg):
+    api, _, press = tg
+    guest, order = canceled_with_fee(env)
+    assert order["refunded_amount"]["value"] == "4000.00"
+
+    approval = env.concierge.request_refund_exception(guest, order["id"], "Заболел ребёнок", None)
+    assert approval["total"]["value"] == "1000.00"
+    env.client.portal.call(tg_flush(env))
+    card = api.to(STAFF)[-1]
+    assert "сверх правил" in card["text"] and "Заболел ребёнок" in card["text"]
+    approve = card["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+
+    press(GUEST, approve)  # гость не может одобрить сам
+    assert env.concierge.store.get("orders", order["id"])["refunded_amount"]["value"] == "4000.00"
+
+    press(STAFF, approve)
+    assert env.concierge.store.get("orders", order["id"])["refunded_amount"]["value"] == "5000.00"
+    press(STAFF, approve)  # повторное нажатие не вернёт деньги дважды
+    assert env.concierge.store.get("orders", order["id"])["refunded_amount"]["value"] == "5000.00"
+
+
+def test_refund_exception_rejected(env: Env, tg):
+    api, _, press = tg
+    guest, order = canceled_with_fee(env)
+    env.concierge.request_refund_exception(guest, order["id"], "Передумал", None)
+    env.client.portal.call(tg_flush(env))
+    reject = api.to(STAFF)[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+    press(STAFF, reject)
+    assert env.concierge.store.get("orders", order["id"])["refunded_amount"]["value"] == "4000.00"

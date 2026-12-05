@@ -230,6 +230,13 @@ TOOLS: list[dict] = [
         ["order_id"],
     ),
     _fn(
+        "request_refund_exception",
+        "Гость просит вернуть удержание после отмены (сверх правил продавца). Решает сотрудник кнопкой, "
+        "деньги вернутся только после его одобрения.",
+        {"order_id": {"type": "string"}, "reason": {"type": "string"}},
+        ["order_id", "reason"],
+    ),
+    _fn(
         "call_human",
         "Позвать сотрудника продавца, когда агент не может помочь сам.",
         {"reason": {"type": "string"}},
@@ -452,6 +459,17 @@ class ToolExecutor:
         conf = await self.c.request_cancel(turn.guest, order_id, reason, turn.chat)
         turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
         return {"confirmation_shown": True, "refund": conf["total"]["value"], "warnings": conf["warnings"]}
+
+    async def _t_request_refund_exception(self, turn: Turn, order_id: str, reason: str) -> dict:
+        order = self.c.store.get("orders", order_id)
+        if not order or order["merchant_id"] != turn.merchant.id:
+            return {"error": "Заказ не найден у этого гостя"}
+        approval = self.c.request_refund_exception(turn.guest, order_id, reason, turn.chat)
+        return {
+            "sent_to_staff": True,
+            "amount": approval["total"]["value"],
+            "note": "Скажи гостю, что просьбу передали сотруднику, решение придёт в этот чат. Ничего не обещай.",
+        }
 
     async def _t_call_human(self, turn: Turn, reason: str) -> dict:
         _, created = self.c.escalate(turn.chat, reason, "agent")

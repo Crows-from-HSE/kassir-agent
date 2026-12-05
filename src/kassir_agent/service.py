@@ -71,6 +71,8 @@ class Concierge:
         self.listeners: list[Callable[[dict, dict], None]] = []
         # Подписчики на новые обращения к сотруднику: каналы шлют их в чат сотрудника.
         self.escalation_listeners: list[Callable[[MerchantConfig, dict, dict], None]] = []
+        # Подписчики на заявки сотруднику (возврат сверх правил): каналы шлют карточку с кнопками.
+        self.approval_listeners: list[Callable[[MerchantConfig, dict], None]] = []
 
     # ------------------------------------------------------------------ гости
 
@@ -1241,6 +1243,69 @@ class Concierge:
             )
             self._remember(target, f"[система] {text}")
         return {"order": self.order_summary(order), "messages": messages}
+
+    # ------------------------------------------------- возврат сверх правил
+
+    def request_refund_exception(self, guest: dict, order_id: str, reason: str, chat: dict | None) -> dict:
+        """Гость просит вернуть удержание после отмены. Решает сотрудник, модель деньги не двигает."""
+        order = self._order_for(guest, order_id)
+        merchant = self.merchant(order["merchant_id"])
+        if order["status"] != "canceled":
+            raise ToolUserError(
+                "Сначала отмени заказ по правилам (request_cancellation), потом проси вернуть удержание"
+            )
+        rest = to_decimal(order["paid_amount"]) - to_decimal(order["refunded_amount"])
+        if rest <= 0:
+            raise ToolUserError("По этому заказу всё уже возвращено, просить нечего")
+        if not (merchant.staff.telegram_chat_id or merchant.staff.max_chat_id):
+            raise ToolUserError("У продавца нет чата сотрудника для таких решений — вызови call_human")
+        for existing in self.store.find("confirmations", "guest_id = ? AND status = 'pending'", (guest["id"],)):
+            if existing.get("action") == "staff_refund" and existing.get("order_id") == order_id:
+                return existing
+        approval = {
+            "id": new_id("apr"),
+            "guest_id": guest["id"],
+            "status": "pending",
+            "action": "staff_refund",
+            "title": f"Вернуть удержание по заказу {order['number']}",
+            "merchant": merchant.ref(),
+            "total": amount(rest),
+            "order_id": order_id,
+            "reason": (reason or "")[:250],
+            "chat_id": (chat or {}).get("id") or order.get("chat_id"),
+            "created_at": iso(now()),
+            "expires_at": iso(now() + timedelta(days=2)),
+        }
+        self.store.put("confirmations", approval)
+        for listener in self.approval_listeners:
+            try:
+                listener(merchant, approval)
+            except Exception:
+                log.exception("approval listener failed")
+        return approval
+
+    async def decide_refund_exception(self, merchant: MerchantConfig, approval_id: str, approve: bool) -> dict:
+        approval = self.store.get("confirmations", approval_id)
+        if not approval or approval.get("action") != "staff_refund" or approval["merchant"]["id"] != merchant.id:
+            raise not_found("Заявка не найдена")
+        decided = self.store.compare_and_set(
+            "confirmations", approval_id, "status", "pending", "approved" if approve else "rejected"
+        )
+        if decided is None:
+            raise conflict("confirmation_already_decided", "По этой заявке уже принято решение")
+        order = self.store.get("orders", approval["order_id"])
+        chat = self.store.get("chats", approval.get("chat_id") or "")
+        if approve:
+            rest = to_decimal(order["paid_amount"]) - to_decimal(order["refunded_amount"])
+            if rest > 0:
+                await self._refund(order, merchant, rest, f"Возврат удержания по заказу {order['number']}")
+            text = f"Сотрудник одобрил возврат {human(rest)} по заказу {order['number']}. Деньги придут на карту."
+        else:
+            text = f"Сотрудник не одобрил дополнительный возврат по заказу {order['number']}."
+        if chat:
+            self.add_message(chat, "agent", text)
+            self._remember(chat, f"[система] {text}")
+        return decided
 
     async def _refund(
         self,

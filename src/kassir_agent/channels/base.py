@@ -134,6 +134,7 @@ class MessengerChannel:
         self._tasks: set[asyncio.Task] = set()
         concierge.listeners.append(self._on_message)
         concierge.escalation_listeners.append(self._on_escalation)
+        concierge.approval_listeners.append(self._on_approval)
 
     # --------------------------------------------------------- транспорт
 
@@ -206,6 +207,25 @@ class MessengerChannel:
         lines += ["", "Ответьте реплаем на это сообщение, и ответ уйдёт гостю в его чат."]
         keyboard = [[{"text": "Закрыть обращение", "data": f"r:{chat['id']}"}]]
         self._outbox.put_nowait((peer, {"text": "\n".join(lines), "_keyboard": keyboard, "_reply_chat": chat["id"]}))
+
+    def _on_approval(self, merchant, approval: dict) -> None:
+        peer = self._staff_peer(merchant)
+        if peer is None:
+            return
+        lines = [
+            f"{merchant.name}: гость просит вернуть {money(approval['total'])} сверх правил отмены.",
+            f"{approval['title']}.",
+        ]
+        if approval.get("reason"):
+            lines.append(f"Причина: {approval['reason']}")
+        lines += ["", "Деньги уйдут гостю только после одобрения."]
+        keyboard = [
+            [
+                {"text": "Одобрить возврат", "data": f"a:{approval['id']}:y"},
+                {"text": "Отклонить", "data": f"a:{approval['id']}:n"},
+            ]
+        ]
+        self._outbox.put_nowait((peer, {"text": "\n".join(lines), "_keyboard": keyboard}))
 
     async def _on_staff_text(self, merchant, peer: int, text: str, reply_to: int | str | None) -> None:
         link = self.c.store.get("channel_users", self._reply_key(peer, reply_to)) if reply_to is not None else None
@@ -282,6 +302,12 @@ class MessengerChannel:
             if staff_of := self._staff_merchant(peer):
                 self.c.resolve_escalation(staff_of, rest)
                 await self.send(peer, "Обращение закрыто, дальше гостю помогает агент.")
+            return
+        if kind == "a":  # решение по возврату сверх правил — только сотрудник этого продавца
+            if staff_of := self._staff_merchant(peer):
+                approval_id, _, answer = rest.rpartition(":")
+                await self.c.decide_refund_exception(staff_of, approval_id, answer == "y")
+                await self.send(peer, "Возврат одобрен и отправлен." if answer == "y" else "Возврат отклонён.")
             return
         guest, doc = self._link(user_id, peer)
         if kind == "m":
