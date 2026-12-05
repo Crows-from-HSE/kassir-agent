@@ -1,0 +1,464 @@
+"""Операции с деньгами через MCP ЮKassa.
+
+Модель сюда не ходит: шлюз вызывает бэкенд только после подтверждения гостя.
+Списки платежей и возвратов (`get_payments_list`, `get_refunds_list`) не используются вовсе.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Protocol
+
+from kassir_agent.ids import iso, new_id, now
+from kassir_agent.merchants import MerchantConfig
+from kassir_agent.money import amount
+from kassir_agent.payments.mcp_client import McpClient, McpError, McpToolError
+
+log = logging.getLogger(__name__)
+
+
+class PaymentProviderError(Exception):
+    """ЮKassa недоступна или отклонила операцию. Текст безопасно показывать гостю."""
+
+
+@dataclass
+class PaymentInfo:
+    id: str
+    status: str  # pending | waiting_for_capture | succeeded | canceled
+    amount: dict
+    payment_url: str | None = None
+    method: str | None = None
+    payment_method_id: str | None = None
+    paid_at: str | None = None
+    raw: dict = field(default_factory=dict)
+
+
+@dataclass
+class InvoiceInfo:
+    id: str
+    status: str  # pending | succeeded | canceled
+    amount: dict
+    url: str | None = None
+    payment_id: str | None = None
+    payment_status: str | None = None
+    expires_at: str | None = None
+    raw: dict = field(default_factory=dict)
+
+
+@dataclass
+class RefundInfo:
+    id: str
+    payment_id: str
+    status: str
+    amount: dict
+    created_at: str | None = None
+    raw: dict = field(default_factory=dict)
+
+
+OperationLogger = Callable[[str, str, dict, dict | None, str | None, int], Awaitable[None]]
+
+
+class PaymentGateway(Protocol):
+    async def create_payment(
+        self,
+        merchant: MerchantConfig,
+        *,
+        total: Any,
+        description: str,
+        receipt: dict | None,
+        save_payment_method: str | None = None,
+        payment_method_id: str | None = None,
+    ) -> PaymentInfo: ...
+
+    async def create_invoice(
+        self,
+        merchant: MerchantConfig,
+        *,
+        total: Any,
+        description: str,
+        cart: list[dict],
+        expires_at: datetime,
+        receipt: dict | None,
+    ) -> InvoiceInfo: ...
+
+    async def get_payment(self, merchant: MerchantConfig, payment_id: str) -> PaymentInfo: ...
+
+    async def get_invoice(self, merchant: MerchantConfig, invoice_id: str) -> InvoiceInfo: ...
+
+    async def create_refund(
+        self, merchant: MerchantConfig, *, payment_id: str, total: Any, description: str, receipt: dict | None
+    ) -> RefundInfo: ...
+
+    async def get_receipts(
+        self, merchant: MerchantConfig, *, payment_id: str | None = None, refund_id: str | None = None
+    ) -> list[dict]: ...
+
+
+def _money_value(schema: dict | None, value: dict) -> Any:
+    """Сумма в том виде, который ждёт инструмент: объект {value, currency} или строка."""
+    if schema and schema.get("type") in ("string", "number"):
+        return value["value"]
+    return value
+
+
+def _get(data: dict, *paths: str) -> Any:
+    for path in paths:
+        cur: Any = data
+        for part in path.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                cur = None
+                break
+            cur = cur[part]
+        if cur not in (None, ""):
+            return cur
+    return None
+
+
+def _amount_of(data: dict) -> dict:
+    raw = data.get("amount")
+    if isinstance(raw, dict):
+        return amount(raw.get("value", "0"), raw.get("currency", "RUB"))
+    if raw is not None:
+        return amount(raw)
+    return amount(0)
+
+
+class YooKassaMcpGateway:
+    def __init__(
+        self,
+        url: str,
+        token_lookup: Callable[[str], str],
+        *,
+        timeout: float = 30.0,
+        log_operation: OperationLogger | None = None,
+    ):
+        self._url = url
+        self._token_lookup = token_lookup
+        self._timeout = timeout
+        self._clients: dict[str, McpClient] = {}
+        self._log_operation = log_operation
+
+    def _client(self, merchant: MerchantConfig) -> McpClient:
+        client = self._clients.get(merchant.id)
+        if client is None:
+            token = self._token_lookup(merchant.yookassa.mcp_token_env)
+            if not token:
+                raise PaymentProviderError(
+                    f"Для продавца {merchant.id} не задан токен MCP ЮKassa ({merchant.yookassa.mcp_token_env})"
+                )
+            client = McpClient(self._url, token, timeout=self._timeout)
+            self._clients[merchant.id] = client
+        return client
+
+    async def _shape(self, client: McpClient, tool: str, args: dict) -> dict:
+        """Подгоняет аргументы под схему инструмента из tools/list и отбрасывает лишнее."""
+        try:
+            tools = await client.list_tools()
+        except McpError:
+            raise
+        spec = tools.get(tool)
+        if spec is None:
+            raise PaymentProviderError(f"В MCP ЮKassa нет инструмента {tool}")
+        props: dict = (spec.get("inputSchema") or {}).get("properties") or {}
+        if not props:
+            return args
+        shaped: dict = {}
+        for key, value in args.items():
+            if value is None:
+                continue
+            if key not in props:
+                log.warning("MCP %s: параметр %s не поддерживается сервером, пропускаю", tool, key)
+                continue
+            if key == "amount" and isinstance(value, dict):
+                value = _money_value(props[key], value)
+            if key == "cart" and isinstance(value, list):
+                item_props = (props[key].get("items") or {}).get("properties") or {}
+                value = [
+                    {
+                        k: (_money_value(item_props.get(k), v) if isinstance(v, dict) and "value" in v else v)
+                        for k, v in it.items()
+                        if not item_props or k in item_props
+                    }
+                    for it in value
+                ]
+            shaped[key] = value
+        if "currency" in props and "currency" not in shaped and isinstance(args.get("amount"), dict):
+            shaped["currency"] = args["amount"]["currency"]
+        return shaped
+
+    async def _call(self, merchant: MerchantConfig, tool: str, args: dict) -> dict:
+        started = time.monotonic()
+        client = self._client(merchant)
+        result: dict | None = None
+        error: str | None = None
+        try:
+            shaped = await self._shape(client, tool, args)
+            raw = await client.call_tool(tool, shaped)
+            result = raw if isinstance(raw, dict) else {"items": raw}
+            return result
+        except McpToolError as exc:
+            error = exc.message
+            raise PaymentProviderError(f"ЮKassa отклонила операцию: {exc.message[:200]}") from exc
+        except McpError as exc:
+            error = str(exc)
+            raise PaymentProviderError("Платёжный сервис временно недоступен, попробуйте позже") from exc
+        finally:
+            if self._log_operation:
+                ms = int((time.monotonic() - started) * 1000)
+                try:
+                    await self._log_operation(merchant.id, tool, args, result, error, ms)
+                except Exception:  # журнал не должен ронять платёж
+                    log.exception("operation log failed")
+
+    @staticmethod
+    def _payment(data: dict) -> PaymentInfo:
+        return PaymentInfo(
+            id=str(data.get("id")),
+            status=str(data.get("status", "pending")),
+            amount=_amount_of(data),
+            payment_url=_get(data, "confirmation_url", "confirmation.confirmation_url", "url"),
+            method=_get(data, "payment_method.type", "payment_method"),
+            payment_method_id=_get(data, "payment_method_id")
+            or (_get(data, "payment_method.id") if _get(data, "payment_method.saved") else None),
+            paid_at=_get(data, "captured_at", "paid_at"),
+            raw=data,
+        )
+
+    @staticmethod
+    def _invoice(data: dict) -> InvoiceInfo:
+        return InvoiceInfo(
+            id=str(data.get("id")),
+            status=str(data.get("status", "pending")),
+            amount=_amount_of(data),
+            url=_get(data, "url", "delivery_method.url", "confirmation_url"),
+            payment_id=_get(data, "payment_details.id"),
+            payment_status=_get(data, "payment_details.status"),
+            expires_at=_get(data, "expires_at"),
+            raw=data,
+        )
+
+    async def create_payment(
+        self, merchant, *, total, description, receipt, save_payment_method=None, payment_method_id=None
+    ) -> PaymentInfo:
+        data = await self._call(
+            merchant,
+            "create_payment",
+            {
+                "amount": amount(total),
+                "description": description[:128],
+                "receipt": receipt,
+                "save_payment_method": save_payment_method,
+                "payment_method_id": payment_method_id,
+            },
+        )
+        return self._payment(data)
+
+    async def create_invoice(self, merchant, *, total, description, cart, expires_at, receipt) -> InvoiceInfo:
+        data = await self._call(
+            merchant,
+            "create_invoice",
+            {
+                "amount": amount(total),
+                "description": description[:128],
+                "cart": cart,
+                "expires_at": iso(expires_at),
+                "receipt": receipt,
+            },
+        )
+        return self._invoice(data)
+
+    async def get_payment(self, merchant, payment_id) -> PaymentInfo:
+        return self._payment(await self._call(merchant, "get_payment", {"id": payment_id}))
+
+    async def get_invoice(self, merchant, invoice_id) -> InvoiceInfo:
+        return self._invoice(await self._call(merchant, "get_invoice", {"id": invoice_id}))
+
+    async def create_refund(self, merchant, *, payment_id, total, description, receipt) -> RefundInfo:
+        data = await self._call(
+            merchant,
+            "create_refund",
+            {
+                "payment_id": payment_id,
+                "amount": amount(total),
+                "description": description[:250],
+                "receipt": receipt,
+            },
+        )
+        return RefundInfo(
+            id=str(data.get("id")),
+            payment_id=str(data.get("payment_id", payment_id)),
+            status=str(data.get("status", "pending")),
+            amount=_amount_of(data),
+            created_at=data.get("created_at"),
+            raw=data,
+        )
+
+    async def get_receipts(self, merchant, *, payment_id=None, refund_id=None) -> list[dict]:
+        args = {"payment_id": payment_id} if payment_id else {"refund_id": refund_id}
+        data = await self._call(merchant, "get_receipts", args)
+        return list(data.get("items") or [])
+
+    async def aclose(self) -> None:
+        for client in self._clients.values():
+            await client.aclose()
+
+
+class FakeGateway:
+    """Платежи в памяти для разработки без токена и для тестов.
+
+    Ссылка на оплату ведёт на `/dev/pay/{id}` нашего бэкенда: открыл — оплачено.
+    """
+
+    def __init__(self, public_base_url: str = "http://localhost:8000"):
+        self._base = public_base_url.rstrip("/")
+        self.payments: dict[str, PaymentInfo] = {}
+        self.invoices: dict[str, InvoiceInfo] = {}
+        self.refunds: dict[str, RefundInfo] = {}
+        self.receipts: list[dict] = []
+        self.calls: list[tuple[str, dict]] = []
+        self.fail_next: str | None = None
+
+    def _maybe_fail(self, tool: str) -> None:
+        if self.fail_next == tool:
+            self.fail_next = None
+            raise PaymentProviderError("Платёжный сервис временно недоступен, попробуйте позже")
+
+    async def create_payment(
+        self, merchant, *, total, description, receipt, save_payment_method=None, payment_method_id=None
+    ) -> PaymentInfo:
+        self.calls.append(
+            (
+                "create_payment",
+                {
+                    "total": str(total),
+                    "description": description,
+                    "receipt": receipt,
+                    "payment_method_id": payment_method_id,
+                },
+            )
+        )
+        self._maybe_fail("create_payment")
+        pid = "fake-" + new_id("pay", 12)
+        status = "succeeded" if payment_method_id else "pending"
+        info = PaymentInfo(
+            id=pid,
+            status=status,
+            amount=amount(total),
+            payment_url=None if payment_method_id else f"{self._base}/dev/pay/{pid}",
+            paid_at=iso(now()) if payment_method_id else None,
+        )
+        self.payments[pid] = info
+        if receipt:
+            self.receipts.append(
+                {
+                    "id": new_id("rct"),
+                    "type": "payment",
+                    "payment_id": pid,
+                    "status": "pending",
+                    "items": receipt["items"],
+                }
+            )
+        return info
+
+    async def create_invoice(self, merchant, *, total, description, cart, expires_at, receipt) -> InvoiceInfo:
+        self.calls.append(
+            ("create_invoice", {"total": str(total), "description": description, "cart": cart, "receipt": receipt})
+        )
+        self._maybe_fail("create_invoice")
+        iid = "fake-" + new_id("inv", 12)
+        info = InvoiceInfo(
+            id=iid,
+            status="pending",
+            amount=amount(total),
+            url=f"{self._base}/dev/pay/{iid}",
+            expires_at=iso(expires_at),
+        )
+        self.invoices[iid] = info
+        self._receipt_for = receipt
+        return info
+
+    def mark_paid(self, object_id: str) -> bool:
+        if object_id in self.payments:
+            p = self.payments[object_id]
+            if p.status == "pending":
+                p.status, p.method, p.paid_at = "succeeded", "bank_card", iso(now())
+                self._succeed_receipts(object_id)
+            return True
+        if object_id in self.invoices:
+            inv = self.invoices[object_id]
+            if inv.status == "pending":
+                pid = "fake-" + new_id("pay", 12)
+                self.payments[pid] = PaymentInfo(
+                    id=pid, status="succeeded", amount=inv.amount, method="bank_card", paid_at=iso(now())
+                )
+                inv.status, inv.payment_id, inv.payment_status = "succeeded", pid, "succeeded"
+                self.receipts.append(
+                    {
+                        "id": new_id("rct"),
+                        "type": "payment",
+                        "payment_id": pid,
+                        "status": "succeeded",
+                        "fiscal_document_number": "1001",
+                        "items": (getattr(self, "_receipt_for", None) or {}).get("items", []),
+                    }
+                )
+            return True
+        return False
+
+    def _succeed_receipts(self, payment_id: str) -> None:
+        for r in self.receipts:
+            if r.get("payment_id") == payment_id:
+                r["status"], r["fiscal_document_number"] = "succeeded", "1001"
+
+    async def get_payment(self, merchant, payment_id) -> PaymentInfo:
+        self.calls.append(("get_payment", {"id": payment_id}))
+        if payment_id not in self.payments:
+            raise PaymentProviderError("Платёж не найден")
+        return self.payments[payment_id]
+
+    async def get_invoice(self, merchant, invoice_id) -> InvoiceInfo:
+        self.calls.append(("get_invoice", {"id": invoice_id}))
+        if invoice_id not in self.invoices:
+            raise PaymentProviderError("Счёт не найден")
+        return self.invoices[invoice_id]
+
+    async def create_refund(self, merchant, *, payment_id, total, description, receipt) -> RefundInfo:
+        self.calls.append(("create_refund", {"payment_id": payment_id, "total": str(total), "receipt": receipt}))
+        self._maybe_fail("create_refund")
+        rid = "fake-" + new_id("rfd", 12)
+        info = RefundInfo(
+            id=rid, payment_id=payment_id, status="succeeded", amount=amount(total), created_at=iso(now())
+        )
+        self.refunds[rid] = info
+        if receipt:
+            self.receipts.append(
+                {
+                    "id": new_id("rct"),
+                    "type": "refund",
+                    "payment_id": payment_id,
+                    "refund_id": rid,
+                    "status": "succeeded",
+                    "items": receipt["items"],
+                }
+            )
+        return info
+
+    async def get_receipts(self, merchant, *, payment_id=None, refund_id=None) -> list[dict]:
+        self.calls.append(("get_receipts", {"payment_id": payment_id, "refund_id": refund_id}))
+        return [
+            r
+            for r in self.receipts
+            if (payment_id and r.get("payment_id") == payment_id and r["type"] == "payment")
+            or (refund_id and r.get("refund_id") == refund_id)
+        ]
+
+    async def aclose(self) -> None:
+        return None
+
+
+def link_expiry(merchant: MerchantConfig) -> datetime:
+    return now() + timedelta(minutes=merchant.yookassa.link_ttl_minutes)
