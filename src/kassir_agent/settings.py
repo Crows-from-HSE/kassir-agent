@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     # Откуда брать секреты продавцов (MCP_TOKEN_*, STAFF_TOKEN_*), если их нет в окружении.
     secrets_env_file: Path | None = Path(".env")
 
+    # Telegram-бот: пусто — бот не запускается. Продавец по умолчанию — для /start без параметра.
+    telegram_bot_token: str = ""
+    telegram_default_merchant: str = "park-hotel"
+    # Бот в Max (platform-api2.max.ru): пусто — бот не запускается.
+    max_bot_token: str = ""
+    max_default_merchant: str = "park-hotel"
+
     def secret(self, env_name: str) -> str:
         """Секрет по имени переменной из конфига продавца: сначала окружение, потом `.env`."""
         value = os.environ.get(env_name)
