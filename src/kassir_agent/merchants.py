@@ -65,6 +65,10 @@ class RulesConfig(BaseModel):
     refund_requires_confirmation: bool = True
     auto_refund_if_booking_failed: bool = True
     require_contact: Literal["email", "phone", "any"] = "any"
+    # Напоминание о неоплаченной ссылке через N минут после выставления; 0 — не напоминать.
+    payment_reminder_minutes: int = Field(default=10, ge=0, le=24 * 60)
+    # Ссылка истекла или оплата не прошла — один раз выставить новую без участия гостя.
+    auto_renew_payment_link: bool = True
 
 
 class AgentConfig(BaseModel):
@@ -86,6 +90,9 @@ class StaffConfig(BaseModel):
 
     token_env: str | None = None  # переменная с токеном сотрудника; нет — раздел для сотрудника выключен
     webhook_url: str | None = None  # куда слать уведомление «позвали человека» (POST JSON)
+    # Чат сотрудника в мессенджере: туда приходят обращения, ответ реплаем уходит гостю. id — командой /whoami.
+    telegram_chat_id: int | None = None
+    max_chat_id: int | None = None
 
 
 class MerchantConfig(BaseModel):

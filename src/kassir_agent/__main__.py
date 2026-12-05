@@ -2,9 +2,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] in ("new-merchant", "check-merchant"):
+        from kassir_agent.onboarding import cli
+
+        raise SystemExit(cli(sys.argv[1:]))
     parser = argparse.ArgumentParser(prog="kassir-agent", description="ИИ-консьерж на MCP ЮKassa")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)

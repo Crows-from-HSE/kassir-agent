@@ -112,6 +112,14 @@ class PaymentGateway(Protocol):
         self, merchant: MerchantConfig, *, payment_id: str | None = None, refund_id: str | None = None
     ) -> list[dict]: ...
 
+    async def list_payments(
+        self, merchant: MerchantConfig, *, since: datetime, until: datetime | None = None
+    ) -> list[dict]: ...
+
+    async def list_refunds(
+        self, merchant: MerchantConfig, *, since: datetime, until: datetime | None = None
+    ) -> list[dict]: ...
+
 
 def _money_value(schema: dict | None, value: dict) -> Any:
     """Сумма в том виде, который ждёт инструмент: объект {value, currency} или строка."""
@@ -427,6 +435,24 @@ class YooKassaMcpGateway:
         data = await self._call(merchant, "get_receipts", args)
         return list(data.get("items") or [])
 
+    async def _list(self, merchant: MerchantConfig, tool: str, filters: dict, pages: int = 5) -> list[dict]:
+        """Операции магазина за период: get_payments / get_refunds с фильтрами и курсором."""
+        items: list[dict] = []
+        cursor = None
+        for _ in range(pages):
+            data = await self._call(merchant, tool, filters | {"limit": 100, "cursor": cursor})
+            items += _items(data)
+            cursor = data.get("next_cursor")
+            if not cursor:
+                break
+        return items
+
+    async def list_payments(self, merchant, *, since, until=None) -> list[dict]:
+        return await self._list(merchant, "get_payments", {"created_at_gte": iso(since), "created_at_lte": iso(until)})
+
+    async def list_refunds(self, merchant, *, since, until=None) -> list[dict]:
+        return await self._list(merchant, "get_refunds", {"created_at_gte": iso(since), "created_at_lte": iso(until)})
+
     async def aclose(self) -> None:
         for client in self._clients.values():
             await client.aclose()
@@ -599,6 +625,19 @@ class FakeGateway:
             or (refund_id and r.get("refund_id") == refund_id)
         ]
 
+    async def list_payments(self, merchant, *, since, until=None) -> list[dict]:
+        self.calls.append(("list_payments", {"since": iso(since)}))
+        return [
+            {"id": p.id, "status": p.status, "amount": p.amount, "paid_at": p.paid_at} for p in self.payments.values()
+        ]
+
+    async def list_refunds(self, merchant, *, since, until=None) -> list[dict]:
+        self.calls.append(("list_refunds", {"since": iso(since)}))
+        return [
+            {"id": r.id, "payment_id": r.payment_id, "status": r.status, "amount": r.amount, "created_at": r.created_at}
+            for r in self.refunds.values()
+        ]
+
     async def aclose(self) -> None:
         return None
 
@@ -607,7 +646,16 @@ def link_expiry(merchant: MerchantConfig) -> datetime:
     return now() + timedelta(minutes=merchant.yookassa.link_ttl_minutes)
 
 
-_LOGGED_METHODS = ("create_payment", "create_invoice", "get_payment", "get_invoice", "create_refund", "get_receipts")
+_LOGGED_METHODS = (
+    "create_payment",
+    "create_invoice",
+    "get_payment",
+    "get_invoice",
+    "create_refund",
+    "get_receipts",
+    "list_payments",
+    "list_refunds",
+)
 
 
 def _plain(value: Any) -> Any:

@@ -338,6 +338,11 @@ def list_operations(
     )
 
 
+@router.get("/staff/merchants/{merchant_id}/report")
+async def merchant_report(merchant: Staff, svc: Svc, since: str | None = None, until: str | None = None) -> dict:
+    return await svc.merchant_report(merchant, since, until)
+
+
 @router.get("/staff/merchants/{merchant_id}/escalations")
 def list_escalations(merchant: Staff, svc: Svc, status: Literal["open", "resolved", "all"] = "open") -> dict:
     return {"items": svc.list_escalations(merchant, status)}

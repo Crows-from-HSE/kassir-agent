@@ -13,9 +13,11 @@ import contextlib
 import hmac
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -65,6 +67,12 @@ class Concierge:
         self._order_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._background: set[asyncio.Task] = set()
         self.splits = SplitManager(self)
+        # Подписчики на новые сообщения в чатах: каналы-мессенджеры доставляют их гостю.
+        self.listeners: list[Callable[[dict, dict], None]] = []
+        # Подписчики на новые обращения к сотруднику: каналы шлют их в чат сотрудника.
+        self.escalation_listeners: list[Callable[[MerchantConfig, dict, dict], None]] = []
+        # Подписчики на заявки сотруднику (возврат сверх правил): каналы шлют карточку с кнопками.
+        self.approval_listeners: list[Callable[[MerchantConfig, dict], None]] = []
 
     # ------------------------------------------------------------------ гости
 
@@ -201,6 +209,11 @@ class Concierge:
             fresh["last_message_preview"] = text[:80]
         self.store.put("chats", fresh)
         chat.update({k: fresh[k] for k in ("last_message_at", "last_message_preview") if k in fresh})
+        for listener in self.listeners:
+            try:
+                listener(fresh, message)
+            except Exception:  # канал не должен ронять сценарий
+                log.exception("message listener failed")
         return message
 
     def options_block(self, chat: dict, options: list[dict]) -> dict:
@@ -805,23 +818,39 @@ class Concierge:
                     and parse_dt(p.get("expires_at"))
                     and parse_dt(p["expires_at"]) > now() + timedelta(minutes=2)
                 ):
-                    return {
-                        "payment_id": p["id"],
-                        "payment_url": p["payment_url"],
-                        "amount": p["amount"],
-                        "expires_at": p["expires_at"],
-                    }
-            hold_expires = parse_dt(order.get("hold_expires_at"))
-            if not hold_expires or hold_expires < now() + timedelta(minutes=5):
-                try:
-                    hold = await self._hold(merchant, order)
-                except CatalogError as exc:
-                    raise conflict("wrong_order_status", _catalog_problem(exc)) from exc
-                self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
+                    return self._link_view(p)
+            # Пока сверяли, агент мог сам выставить новую ссылку — отдаём её, а не создаём ещё одну.
+            for p in self.store.find("payments", "order_id = ? AND status = 'pending'", (order_id,)):
+                if parse_dt(p.get("expires_at")) and parse_dt(p["expires_at"]) > now() + timedelta(minutes=2):
+                    return self._link_view(p)
             try:
-                return await self._create_payment(order, merchant)
+                return await self._fresh_link(order, merchant)
+            except CatalogError as exc:
+                raise conflict("wrong_order_status", _catalog_problem(exc)) from exc
             except PaymentProviderError as exc:
                 raise ApiError(502, "payment_provider_error", str(exc)) from exc
+
+    async def _fresh_link(self, order: dict, merchant: MerchantConfig) -> dict:
+        """Новая ссылка на оплату: продлить резерв в каталоге, если он истекает, и выставить платёж."""
+        hold_expires = parse_dt(order.get("hold_expires_at"))
+        if not hold_expires or hold_expires < now() + timedelta(minutes=5):
+            hold = await self._hold(merchant, order)
+            self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
+        return await self._create_payment(order, merchant)
+
+    @staticmethod
+    def _link_view(p: dict) -> dict:
+        return {
+            "payment_id": p["id"],
+            "payment_url": p["payment_url"],
+            "amount": p["amount"],
+            "expires_at": p["expires_at"],
+        }
+
+    @staticmethod
+    def _local_time(merchant: MerchantConfig, value: str | None) -> str:
+        moment = parse_dt(value)
+        return moment.astimezone(ZoneInfo(merchant.timezone)).strftime("%H:%M") if moment else ""
 
     # ------------------------------------------------------------------ оплата
 
@@ -872,6 +901,18 @@ class Concierge:
         order = self.store.get("orders", payment["order_id"])
         chat = self.store.get("chats", order.get("chat_id") or "")
         if chat and order["status"] == "awaiting_payment":
+            merchant = self.merchant(order["merchant_id"])
+            link = await self._auto_renew(order, merchant) if payment["kind"] in ("payment", "invoice") else None
+            if link:
+                until = self._local_time(merchant, link.get("expires_at"))
+                self.add_message(
+                    chat,
+                    "agent",
+                    "Оплата не прошла или ссылка истекла, поэтому я выставил новую."
+                    + (f" Она действует до {until}." if until else ""),
+                    [{"type": "payment_link", "payment_link": link}],
+                )
+                return
             text = (
                 "Списание с сохранённой карты не прошло. Можно оплатить этот период разово по ссылке "
                 "или отключить абонемент."
@@ -1073,6 +1114,48 @@ class Concierge:
                 log.info("poll %s: %s", payment["id"], exc)
             except Exception:
                 log.exception("poll %s failed", payment["id"])
+        self.nudge_unpaid()
+
+    def nudge_unpaid(self) -> None:
+        """Напоминает гостю о неоплаченной ссылке, один раз на платёж. Шаблонный текст, без LLM."""
+        for payment in self.store.find("payments", "status = 'pending'"):
+            if payment.get("kind") not in ("payment", "invoice") or payment.get("reminded_at"):
+                continue
+            merchant = self.merchant(payment["merchant_id"])
+            minutes = merchant.rules.payment_reminder_minutes
+            created, expires = parse_dt(payment.get("created_at")), parse_dt(payment.get("expires_at"))
+            if not minutes or not created or created > now() - timedelta(minutes=minutes):
+                continue
+            if not payment.get("payment_url") or (expires and expires < now() + timedelta(minutes=2)):
+                continue  # ссылка вот-вот истечёт: дальше сработает автопродление
+            payment["reminded_at"] = iso(now())
+            self.store.put("payments", payment)
+            order = self.store.get("orders", payment["order_id"]) or {}
+            chat = self.store.get("chats", order.get("chat_id") or "")
+            if not chat or order.get("status") != "awaiting_payment" or order.get("subscription_id"):
+                continue
+            until = self._local_time(merchant, payment.get("expires_at"))
+            text = f"Напоминаю: заказ {order['number']} ждёт оплаты." + (
+                f" Ссылка действует до {until}." if until else ""
+            )
+            self.add_message(chat, "agent", text, [{"type": "payment_link", "payment_link": self._link_view(payment)}])
+
+    async def _auto_renew(self, order: dict, merchant: MerchantConfig) -> dict | None:
+        """Ссылка истекла или оплата не прошла: один раз выставляет новую. Деньги без оплаты гостем не двигаются."""
+        if (
+            order.get("subscription_id")
+            or order.get("auto_renewed_at")
+            or not merchant.rules.auto_renew_payment_link
+            or self.store.find("payments", "order_id = ? AND status = 'pending'", (order["id"],))
+        ):
+            return None
+        # Флаг ставим до первого await: второй вызов на том же заказе уже не пройдёт проверку.
+        self._touch(order, auto_renewed_at=iso(now()))
+        try:
+            return await self._fresh_link(order, merchant)
+        except (CatalogError, PaymentProviderError) as exc:
+            log.info("auto renew %s: %s", order["id"], exc)
+            return None
 
     async def run_payment_watcher(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -1160,6 +1243,69 @@ class Concierge:
             )
             self._remember(target, f"[система] {text}")
         return {"order": self.order_summary(order), "messages": messages}
+
+    # ------------------------------------------------- возврат сверх правил
+
+    def request_refund_exception(self, guest: dict, order_id: str, reason: str, chat: dict | None) -> dict:
+        """Гость просит вернуть удержание после отмены. Решает сотрудник, модель деньги не двигает."""
+        order = self._order_for(guest, order_id)
+        merchant = self.merchant(order["merchant_id"])
+        if order["status"] != "canceled":
+            raise ToolUserError(
+                "Сначала отмени заказ по правилам (request_cancellation), потом проси вернуть удержание"
+            )
+        rest = to_decimal(order["paid_amount"]) - to_decimal(order["refunded_amount"])
+        if rest <= 0:
+            raise ToolUserError("По этому заказу всё уже возвращено, просить нечего")
+        if not (merchant.staff.telegram_chat_id or merchant.staff.max_chat_id):
+            raise ToolUserError("У продавца нет чата сотрудника для таких решений — вызови call_human")
+        for existing in self.store.find("confirmations", "guest_id = ? AND status = 'pending'", (guest["id"],)):
+            if existing.get("action") == "staff_refund" and existing.get("order_id") == order_id:
+                return existing
+        approval = {
+            "id": new_id("apr"),
+            "guest_id": guest["id"],
+            "status": "pending",
+            "action": "staff_refund",
+            "title": f"Вернуть удержание по заказу {order['number']}",
+            "merchant": merchant.ref(),
+            "total": amount(rest),
+            "order_id": order_id,
+            "reason": (reason or "")[:250],
+            "chat_id": (chat or {}).get("id") or order.get("chat_id"),
+            "created_at": iso(now()),
+            "expires_at": iso(now() + timedelta(days=2)),
+        }
+        self.store.put("confirmations", approval)
+        for listener in self.approval_listeners:
+            try:
+                listener(merchant, approval)
+            except Exception:
+                log.exception("approval listener failed")
+        return approval
+
+    async def decide_refund_exception(self, merchant: MerchantConfig, approval_id: str, approve: bool) -> dict:
+        approval = self.store.get("confirmations", approval_id)
+        if not approval or approval.get("action") != "staff_refund" or approval["merchant"]["id"] != merchant.id:
+            raise not_found("Заявка не найдена")
+        decided = self.store.compare_and_set(
+            "confirmations", approval_id, "status", "pending", "approved" if approve else "rejected"
+        )
+        if decided is None:
+            raise conflict("confirmation_already_decided", "По этой заявке уже принято решение")
+        order = self.store.get("orders", approval["order_id"])
+        chat = self.store.get("chats", approval.get("chat_id") or "")
+        if approve:
+            rest = to_decimal(order["paid_amount"]) - to_decimal(order["refunded_amount"])
+            if rest > 0:
+                await self._refund(order, merchant, rest, f"Возврат удержания по заказу {order['number']}")
+            text = f"Сотрудник одобрил возврат {human(rest)} по заказу {order['number']}. Деньги придут на карту."
+        else:
+            text = f"Сотрудник не одобрил дополнительный возврат по заказу {order['number']}."
+        if chat:
+            self.add_message(chat, "agent", text)
+            self._remember(chat, f"[система] {text}")
+        return decided
 
     async def _refund(
         self,
@@ -1399,6 +1545,11 @@ class Concierge:
             task = asyncio.get_running_loop().create_task(self._notify_staff(merchant, fresh))
             self._background.add(task)
             task.add_done_callback(self._background.discard)
+        for listener in self.escalation_listeners:
+            try:
+                listener(merchant, fresh, escalation)
+            except Exception:  # канал не должен ронять эскалацию
+                log.exception("escalation listener failed")
         return escalation, True
 
     async def escalate_from_guest(self, guest: dict, chat_id: str, reason: str | None) -> list[dict]:
@@ -1507,6 +1658,61 @@ class Concierge:
         fresh = self.store.get("chats", chat["id"]) or chat
         fresh.setdefault("llm_history", []).append({"role": "user", "content": note})
         self.store.put("chats", fresh)
+
+    async def merchant_report(self, merchant: MerchantConfig, since: str | None, until: str | None) -> dict:
+        """Отчёт продавцу: деньги — из ЮKassa (get_payments, get_refunds), воронка агента — из нашей базы."""
+        start = parse_dt(since) or now() - timedelta(days=1)
+        end = parse_dt(until) or now()
+        try:
+            payments = await self.gateway.list_payments(merchant, since=start, until=end)
+            refunds = await self.gateway.list_refunds(merchant, since=start, until=end)
+        except PaymentProviderError as exc:
+            raise ApiError(502, "payment_provider_error", str(exc)) from exc
+
+        def total(items: list[dict]) -> Decimal:
+            return sum((to_decimal(it.get("amount") or 0) for it in items), Decimal(0))
+
+        paid = [p for p in payments if p.get("status") == "succeeded"]
+        refunded = [r for r in refunds if r.get("status") == "succeeded"]
+        ours = {
+            p.get("provider_payment_id") or p["id"]
+            for p in self.store.find("payments", "status = 'succeeded'")
+            if p.get("merchant_id") == merchant.id
+        }
+        via_agent = [p for p in paid if str(p.get("id")) in ours]
+        orders = [
+            o
+            for o in self.store.find("orders", "merchant_id = ? AND created_at >= ?", (merchant.id, iso(start)))
+            if parse_dt(o["created_at"]) <= end
+        ]
+        orders_paid = [o for o in orders if to_decimal(o.get("paid_amount") or 0) > 0]
+
+        yookassa = {
+            "payments": len(payments),
+            "payments_succeeded": len(paid),
+            "revenue": amount(total(paid)),
+            "refunds": len(refunded),
+            "refunded": amount(total(refunded)),
+        }
+        if paid:
+            yookassa["average_check"] = amount(total(paid) / len(paid))
+        agent = {
+            "orders": len(orders),
+            "orders_paid": len(orders_paid),
+            "payments": len(via_agent),
+            "revenue": amount(total(via_agent)),
+        }
+        if orders:
+            agent["conversion"] = round(len(orders_paid) / len(orders), 3)
+        if paid and total(paid):
+            agent["revenue_share"] = round(float(total(via_agent) / total(paid)), 3)
+        return {
+            "merchant": merchant.ref(),
+            "since": iso(start),
+            "until": iso(end),
+            "yookassa": yookassa,
+            "agent": agent,
+        }
 
     def spending(self, guest: dict, merchant_id: str) -> dict:
         """Сколько гость потратил у продавца — только по его собственным заказам из нашей базы."""

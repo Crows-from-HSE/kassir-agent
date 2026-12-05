@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -17,6 +18,9 @@ from kassir_agent.agent.llm import LLM, OpenAICompatibleLLM
 from kassir_agent.agent.runner import AgentRunner
 from kassir_agent.api.routes import router
 from kassir_agent.catalog import CatalogFactory
+from kassir_agent.channels.base import MessengerChannel
+from kassir_agent.channels.max import MaxChannel
+from kassir_agent.channels.telegram import TelegramChannel
 from kassir_agent.errors import ApiError
 from kassir_agent.ids import iso, now
 from kassir_agent.merchants import MerchantRegistry
@@ -75,17 +79,28 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     concierge = concierge or build_concierge(settings)
+    bots: list[MessengerChannel] = []
+    if settings.telegram_bot_token:
+        bots.append(TelegramChannel(concierge, settings.telegram_bot_token, settings.telegram_default_merchant))
+    if settings.max_bot_token:
+        bots.append(MaxChannel(concierge, settings.max_bot_token, settings.max_default_merchant))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         stop = asyncio.Event()
         task = asyncio.create_task(concierge.run_payment_watcher(stop)) if watch_payments else None
+        runs = [asyncio.create_task(bot.run()) for bot in bots]
         try:
             yield
         finally:
             stop.set()
             if task:
                 await task
+            for run, bot in zip(runs, bots, strict=True):
+                run.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await run
+                await bot.aclose()
             for closable in (concierge.gateway, concierge.catalogs, getattr(concierge.agent, "llm", None)):
                 close = getattr(closable, "aclose", None)
                 if close:
@@ -102,6 +117,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.concierge = concierge
+    app.state.bots = bots
 
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     for merchant in concierge.merchants.all():

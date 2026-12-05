@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 CREATE TABLE IF NOT EXISTS splits (
     id TEXT PRIMARY KEY, guest_id TEXT NOT NULL, status TEXT NOT NULL, public_token TEXT, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS splits_token ON splits (public_token);
+CREATE TABLE IF NOT EXISTS channel_users (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, merchant_id TEXT NOT NULL,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS operations (
 # Колонки, которые дублируют поля документа ради выборок.
 _INDEXED = {
     "guests": (),
+    "channel_users": (),
     "chats": ("guest_id", "merchant_id", "last_message_at"),
     "messages": ("chat_id",),
     "options": ("chat_id",),
