@@ -1,7 +1,7 @@
 # kassir-agent · frontend
 
 Тонкий клиент контракта [`../docs/api/backend-api.yaml`](../docs/api/backend-api.yaml).
-Архитектура и правила — в [`ARCHITECTURE.md`](ARCHITECTURE.md), палитра Т-Банка — в [`DESIGN.md`](DESIGN.md).
+Архитектура и правила — в [`ARCHITECTURE.md`](ARCHITECTURE.md), палитра и токены — в [`DESIGN.md`](DESIGN.md).
 
 ## Стек
 
@@ -57,6 +57,39 @@ bun run mock
 # терминал 2: укажите VITE_API_PROXY_TARGET=http://127.0.0.1:4010 в frontend/.env
 bun run dev
 ```
+
+## Демо-сайт продавца (виджет одной строкой)
+
+Статическая страница-витрина без React и сборки: `public/demo-hotel.html`.
+В dev — `http://127.0.0.1:5173/demo-hotel.html`, в проде — `dist/demo-hotel.html`
+рядом с `dist/widget.js`.
+
+Подключение консьержа — ровно одна строка, никакого бандлера у продавца:
+
+```html
+<script src="/widget.js" data-merchant="park-hotel" async></script>
+```
+
+Дополнительно поддерживаются `data-api` (база API, если она на другом домене) и
+`data-position="left|right"`. Виджет монтируется в Shadow DOM, поэтому CSS сайта
+продавца не протекает внутрь (и наоборот).
+
+## Кабинет продавца (`/staff/:merchantId`)
+
+Закрыт токеном сотрудника (`STAFF_TOKEN_*` в окружении бэкенда). Токен вводится
+на странице и живёт **только в `sessionStorage`** этой вкладки — в `localStorage`
+он не попадает, с публичных экранов ссылок на кабинет нет, плюс ставится
+`noindex,nofollow`.
+
+Разделы: эскалации (переписка + ответ гостю + закрытие), журнал вызовов MCP
+(с выгрузкой CSV) и абонементы гостей с кнопкой «Предложить продление».
+
+## Шрифты и лицензии
+
+В репозитории нет сторонних шрифтов и чужих бренд-ассетов: типографика —
+системный стек (`--k-font-sans` в `tokens.css`), палитра — собственная.
+Если появится собственный шрифт, `.woff2` кладётся в `public/fonts/` **вместе с
+файлом лицензии**, иначе `tests/architecture/check-branding.test.ts` упадёт.
 
 ## Проверки и ревью фронтенда
 

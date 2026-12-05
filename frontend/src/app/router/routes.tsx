@@ -22,6 +22,9 @@ const PaymentReturnPage = lazy(() =>
 const OrdersPage = lazy(() =>
   import("@/pages/orders").then((module) => ({ default: module.OrdersPage })),
 );
+const StaffPage = lazy(() =>
+  import("@/pages/staff").then((module) => ({ default: module.StaffPage })),
+);
 const NotFoundPage = lazy(() =>
   import("@/pages/not-found").then((module) => ({ default: module.NotFoundPage })),
 );
@@ -74,6 +77,7 @@ export function AppRoutes() {
           <Route path="/s/:publicToken" element={<SplitPage />} />
           <Route path={routes.paymentReturn} element={<PaymentReturnPage />} />
           <Route path={routes.orders} element={<OrdersPage />} />
+          <Route path="/staff/:merchantId" element={<StaffPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>

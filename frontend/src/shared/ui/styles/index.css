@@ -6,7 +6,6 @@
  * `@theme inline` обязателен: значения ссылаются на другие CSS-переменные,
  * и Tailwind должен подставлять var(), а не резолвить значение на сборке.
  */
-@import "./fonts.css";
 @import "tailwindcss";
 @import "./tokens.css";
 
@@ -48,7 +47,7 @@
   --color-bubble-guest: var(--k-bubble-guest-bg);
   --color-bubble-guest-fg: var(--k-bubble-guest-fg);
 
-  /* Типографика (T-Sans / Neue Haas Unica W1G / JetBrains Mono) */
+  /* Типографика: системный стек (sans / display / mono) */
   --font-sans: var(--k-font-sans);
   --font-display: var(--k-font-display);
   --font-mono: var(--k-font-mono);
@@ -93,7 +92,7 @@
     scrollbar-gutter: stable;
   }
 
-  /* Заголовки — фирменный T-Sans Т-Банка. */
+  /* Заголовки — тот же системный стек, но с плотным трекингом. */
   h1,
   h2,
   h3,
