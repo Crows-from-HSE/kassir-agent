@@ -13,6 +13,7 @@ import contextlib
 import hmac
 import logging
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
@@ -65,6 +66,8 @@ class Concierge:
         self._order_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._background: set[asyncio.Task] = set()
         self.splits = SplitManager(self)
+        # Подписчики на новые сообщения в чатах: каналы-мессенджеры доставляют их гостю.
+        self.listeners: list[Callable[[dict, dict], None]] = []
 
     # ------------------------------------------------------------------ гости
 
@@ -201,6 +204,11 @@ class Concierge:
             fresh["last_message_preview"] = text[:80]
         self.store.put("chats", fresh)
         chat.update({k: fresh[k] for k in ("last_message_at", "last_message_preview") if k in fresh})
+        for listener in self.listeners:
+            try:
+                listener(fresh, message)
+            except Exception:  # канал не должен ронять сценарий
+                log.exception("message listener failed")
         return message
 
     def options_block(self, chat: dict, options: list[dict]) -> dict:
