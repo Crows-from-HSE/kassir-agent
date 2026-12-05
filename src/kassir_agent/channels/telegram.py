@@ -65,7 +65,7 @@ class TelegramChannel(MessengerChannel):
         with contextlib.suppress(TelegramError, httpx.HTTPError):
             await self._api(method, payload)
 
-    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> None:
+    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> int | None:
         payload: dict[str, Any] = {
             "chat_id": peer,
             "text": text[: self.max_text],
@@ -74,9 +74,11 @@ class TelegramChannel(MessengerChannel):
         if keyboard:
             payload["reply_markup"] = _markup(keyboard)
         try:
-            await self._api("sendMessage", payload)
+            result = await self._api("sendMessage", payload)
         except (TelegramError, httpx.HTTPError) as exc:
             log.warning("telegram sendMessage: %s", exc if isinstance(exc, TelegramError) else type(exc).__name__)
+            return None
+        return result.get("message_id") if isinstance(result, dict) else None
 
     async def typing(self, peer: int) -> None:
         await self._quietly("sendChatAction", {"chat_id": peer, "action": "typing"})
@@ -96,7 +98,8 @@ class TelegramChannel(MessengerChannel):
             await self.guarded(peer, self.on_button(callback["from"]["id"], peer, data))
         elif (message := update.get("message")) and message.get("text"):
             peer = message["chat"]["id"]
-            await self.guarded(peer, self.on_text(message["from"]["id"], peer, message["text"]))
+            reply_to = (message.get("reply_to_message") or {}).get("message_id")
+            await self.guarded(peer, self.on_text(message["from"]["id"], peer, message["text"], reply_to))
 
     async def run(self) -> None:
         """Long polling до отмены задачи."""

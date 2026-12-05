@@ -133,10 +133,12 @@ class MessengerChannel:
         self._outbox: asyncio.Queue[tuple[int, dict]] = asyncio.Queue()
         self._tasks: set[asyncio.Task] = set()
         concierge.listeners.append(self._on_message)
+        concierge.escalation_listeners.append(self._on_escalation)
 
     # --------------------------------------------------------- транспорт
 
-    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> None:
+    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> int | str | None:
+        """Отправляет сообщение, возвращает его id в мессенджере (для реплаев сотрудника)."""
         raise NotImplementedError
 
     async def typing(self, peer: int) -> None:
@@ -166,13 +168,52 @@ class MessengerChannel:
     async def flush(self) -> None:
         """Отправляет накопленные сообщения по порядку."""
         while not self._outbox.empty():
-            peer, message = self._outbox.get_nowait()
-            await self.send(peer, *render(message, self.max_text))
+            await self._deliver(*self._outbox.get_nowait())
 
     async def _sender(self) -> None:
         while True:
-            peer, message = await self._outbox.get()
-            await self.send(peer, *render(message, self.max_text))
+            await self._deliver(*await self._outbox.get())
+
+    async def _deliver(self, peer: int, message: dict) -> None:
+        if "_keyboard" in message:  # служебное сообщение сотруднику: свой текст и кнопки
+            sent = await self.send(peer, message["text"][: self.max_text], message["_keyboard"])
+        else:
+            sent = await self.send(peer, *render(message, self.max_text))
+        if sent is not None and message.get("_reply_chat"):
+            # Реплай сотрудника на это сообщение уйдёт гостю в этот чат.
+            self.c.store.put("channel_users", {"id": self._reply_key(peer, sent), "chat_id": message["_reply_chat"]})
+
+    # ---------------------------------------------------------- сотрудник
+
+    def _reply_key(self, peer: int, message_id: int | str) -> str:
+        return f"{self.name}:reply:{peer}:{message_id}"
+
+    def _staff_peer(self, merchant) -> int | None:
+        return getattr(merchant.staff, f"{self.name}_chat_id", None)
+
+    def _staff_merchant(self, peer: int):
+        return next((m for m in self.c.merchants.all() if self._staff_peer(m) == peer), None)
+
+    def _on_escalation(self, merchant, chat: dict, escalation: dict) -> None:
+        peer = self._staff_peer(merchant)
+        if peer is None:
+            return
+        lines = [f"{merchant.name}: гость просит человека.", f"Причина: {escalation['reason']}", "", "Переписка:"]
+        for m in self.c.store.last_messages(chat["id"], 6):
+            if m.get("text"):
+                who = "Сотрудник" if m.get("author") == "staff" else {"guest": "Гость"}.get(m["role"], "Агент")
+                lines.append(f"{who}: {m['text'][:200]}")
+        lines += ["", "Ответьте реплаем на это сообщение, и ответ уйдёт гостю в его чат."]
+        keyboard = [[{"text": "Закрыть обращение", "data": f"r:{chat['id']}"}]]
+        self._outbox.put_nowait((peer, {"text": "\n".join(lines), "_keyboard": keyboard, "_reply_chat": chat["id"]}))
+
+    async def _on_staff_text(self, merchant, peer: int, text: str, reply_to: int | str | None) -> None:
+        link = self.c.store.get("channel_users", self._reply_key(peer, reply_to)) if reply_to is not None else None
+        if not link:
+            await self.send(peer, "Чтобы ответить гостю, ответьте реплаем на уведомление об обращении.")
+            return
+        self.c.staff_reply(merchant, link["chat_id"], text.strip())
+        await self.send(peer, "Отправлено гостю.")
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -206,11 +247,17 @@ class MessengerChannel:
             log.exception("%s update failed", self.name)
             await self.send(peer, "Что-то пошло не так. Попробуйте ещё раз или напишите /human.")
 
-    async def on_text(self, user_id: int | str, peer: int, text: str) -> None:
-        guest, doc = self._link(user_id, peer)
+    async def on_text(self, user_id: int | str, peer: int, text: str, reply_to: int | str | None = None) -> None:
         text = text.strip()
         command, _, arg = text.partition(" ")
         command = command.split("@")[0].lower()
+        if command == "/whoami":  # id чата для staff.<канал>_chat_id в конфиге продавца
+            await self.send(peer, f"id этого чата: {peer}")
+            return
+        if staff_of := self._staff_merchant(peer):
+            await self._on_staff_text(staff_of, peer, text, reply_to)
+            return
+        guest, doc = self._link(user_id, peer)
         if command == "/start":
             await self.start(guest, doc, peer, arg.strip() or None)
             return
@@ -230,8 +277,13 @@ class MessengerChannel:
 
     async def on_button(self, user_id: int | str, peer: int, data: str) -> None:
         """Нажатие колбэк-кнопки. Клавиатуру снимает транспорт до вызова."""
-        guest, doc = self._link(user_id, peer)
         kind, _, rest = data.partition(":")
+        if kind == "r":  # «Закрыть обращение» — только из чата сотрудника этого продавца
+            if staff_of := self._staff_merchant(peer):
+                self.c.resolve_escalation(staff_of, rest)
+                await self.send(peer, "Обращение закрыто, дальше гостю помогает агент.")
+            return
+        guest, doc = self._link(user_id, peer)
         if kind == "m":
             await self.start(guest, doc, peer, rest)
         elif kind == "o":

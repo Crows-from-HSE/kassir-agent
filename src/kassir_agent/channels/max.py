@@ -71,14 +71,18 @@ class MaxChannel(MessengerChannel):
         with contextlib.suppress(MaxError, httpx.HTTPError):
             await self._api(verb, path, **kwargs)
 
-    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> None:
+    async def send(self, peer: int, text: str, keyboard: Keyboard | None = None) -> str | None:
         body: dict[str, Any] = {"text": text[: self.max_text]}
         if keyboard:
             body["attachments"] = _attachments(keyboard)
         try:
-            await self._api("POST", "/messages", params={"chat_id": peer, "disable_link_preview": "true"}, json=body)
+            data = await self._api(
+                "POST", "/messages", params={"chat_id": peer, "disable_link_preview": "true"}, json=body
+            )
         except (MaxError, httpx.HTTPError) as exc:
             log.warning("max sendMessage: %s", exc if isinstance(exc, MaxError) else type(exc).__name__)
+            return None
+        return ((data.get("message") or {}).get("body") or {}).get("mid")
 
     async def typing(self, peer: int) -> None:
         await self._quietly("POST", f"/chats/{peer}/actions", json={"action": "typing_on"})
@@ -92,8 +96,10 @@ class MaxChannel(MessengerChannel):
             message = update.get("message") or {}
             text = (message.get("body") or {}).get("text")
             peer = (message.get("recipient") or {}).get("chat_id")
+            link = message.get("link") or {}
+            reply_to = (link.get("message") or {}).get("mid") if link.get("type") == "reply" else None
             if text and peer is not None:
-                await self.guarded(peer, self.on_text(message["sender"]["user_id"], peer, text))
+                await self.guarded(peer, self.on_text(message["sender"]["user_id"], peer, text, reply_to))
         elif kind == "message_callback":
             callback = update["callback"]
             message = update.get("message") or {}

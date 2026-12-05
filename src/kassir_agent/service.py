@@ -69,6 +69,8 @@ class Concierge:
         self.splits = SplitManager(self)
         # Подписчики на новые сообщения в чатах: каналы-мессенджеры доставляют их гостю.
         self.listeners: list[Callable[[dict, dict], None]] = []
+        # Подписчики на новые обращения к сотруднику: каналы шлют их в чат сотрудника.
+        self.escalation_listeners: list[Callable[[MerchantConfig, dict, dict], None]] = []
 
     # ------------------------------------------------------------------ гости
 
@@ -1478,6 +1480,11 @@ class Concierge:
             task = asyncio.get_running_loop().create_task(self._notify_staff(merchant, fresh))
             self._background.add(task)
             task.add_done_callback(self._background.discard)
+        for listener in self.escalation_listeners:
+            try:
+                listener(merchant, fresh, escalation)
+            except Exception:  # канал не должен ронять эскалацию
+                log.exception("escalation listener failed")
         return escalation, True
 
     async def escalate_from_guest(self, guest: dict, chat_id: str, reason: str | None) -> list[dict]:

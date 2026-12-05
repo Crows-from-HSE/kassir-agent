@@ -90,6 +90,9 @@ class StaffConfig(BaseModel):
 
     token_env: str | None = None  # переменная с токеном сотрудника; нет — раздел для сотрудника выключен
     webhook_url: str | None = None  # куда слать уведомление «позвали человека» (POST JSON)
+    # Чат сотрудника в мессенджере: туда приходят обращения, ответ реплаем уходит гостю. id — командой /whoami.
+    telegram_chat_id: int | None = None
+    max_chat_id: int | None = None
 
 
 class MerchantConfig(BaseModel):
