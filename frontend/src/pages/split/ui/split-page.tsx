@@ -119,7 +119,7 @@ export function SplitPage() {
   const progress = split ? splitProgress(split) : null;
 
   return (
-    <Page width="reading">
+    <Page>
       <nav aria-label="Навигация сбора" className="mb-4 flex items-center justify-between gap-2">
         <Link
           to={routes.landing}

@@ -79,6 +79,7 @@
 
 @layer base {
   html {
+    font-size: 110%;
     font-family: var(--k-font-sans);
     background-color: var(--k-bg-canvas);
     color: var(--k-text-primary);

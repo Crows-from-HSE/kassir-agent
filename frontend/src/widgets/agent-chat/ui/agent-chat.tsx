@@ -33,7 +33,7 @@ export function AgentChat({
   onOpenOrder,
 }: AgentChatProps) {
   const inputId = useId();
-  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const feedRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState("");
   const [pendingConfirmationId, setPendingConfirmationId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -63,7 +63,9 @@ export function AgentChat({
 
   useEffect(() => {
     if (!lastMsgId && !isSending) return;
-    feedEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    const feed = feedRef.current;
+    if (!feed) return;
+    feed.scrollTop = feed.scrollHeight;
   }, [lastMsgId, isSending]);
 
   const submitText = async (text: string): Promise<void> => {
@@ -130,6 +132,7 @@ export function AgentChat({
   const handleReset = async (): Promise<void> => {
     if (!chatId || resetMutation.isPending) return;
     setActionError(null);
+    setDraft("");
     try {
       await resetMutation.mutateAsync();
     } catch (error) {
@@ -139,12 +142,14 @@ export function AgentChat({
 
   const quickReplies = merchant?.widget.quick_replies ?? [];
   const hasOptionBlocks = messages.some((m) => m.blocks.some((b) => b.type === "options"));
+  const hasExplicitHeight = /\bh-/.test(className ?? "");
 
   return (
     <section
       aria-label="Чат с консьержем"
       className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface",
+        "flex min-h-0 flex-col overflow-hidden rounded-card border border-line bg-surface",
+        !hasExplicitHeight && "h-full",
         className,
       )}
     >
@@ -177,22 +182,26 @@ export function AgentChat({
             <Button
               size="sm"
               variant="ghost"
-              className="min-h-11 px-2.5"
+              className="min-h-11 px-3"
+              title="Начать диалог заново"
               aria-label="Начать диалог заново"
               disabled={!chatId || resetMutation.isPending}
+              loading={resetMutation.isPending}
+              leading={<RotateCcw aria-hidden="true" className="size-4" />}
               onClick={() => void handleReset()}
             >
-              <RotateCcw aria-hidden="true" className="size-4" />
+              Сбросить
             </Button>
           </div>
         </header>
       ) : null}
 
       <div
+        ref={feedRef}
         role="log"
         aria-live="polite"
         aria-relevant="additions"
-        className="flex-1 space-y-4 overflow-y-auto bg-canvas p-4"
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-canvas p-4"
       >
         {openingChat ? (
           <p className="text-sm text-muted">Подключаемся к консьержу…</p>
@@ -231,8 +240,6 @@ export function AgentChat({
             <span>Консьерж подбирает ответ…</span>
           </div>
         ) : null}
-
-        <div ref={feedEndRef} />
       </div>
 
       {actionError ? (
