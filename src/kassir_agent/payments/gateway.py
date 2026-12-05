@@ -333,6 +333,7 @@ class FakeGateway:
         self.fail_next: str | None = None
         self.save_method: set[str] = set()
         self.recurring_needs_3ds = False  # как в тестовом магазине: банк просит подтвердить автосписание
+        self.receipts_delayed = False  # как в ЮKassa: чек сначала pending, регистрируется позже
 
     def _maybe_fail(self, tool: str) -> None:
         if self.fail_next == tool:
@@ -418,15 +419,25 @@ class FakeGateway:
                         "id": new_id("rct"),
                         "type": "payment",
                         "payment_id": pid,
-                        "status": "succeeded",
-                        "fiscal_document_number": "1001",
+                        "status": "pending" if self.receipts_delayed else "succeeded",
+                        "fiscal_document_number": None if self.receipts_delayed else "1001",
                         "items": (getattr(self, "_receipt_for", None) or {}).get("items", []),
                     }
                 )
             return True
         return False
 
+    def register_receipts(self, status: str = "succeeded") -> None:
+        """Имитация онлайн-кассы: все ожидающие чеки получают итоговый статус."""
+        for receipt in self.receipts:
+            if receipt["status"] == "pending":
+                receipt["status"] = status
+                if status == "succeeded":
+                    receipt["fiscal_document_number"] = "2002"
+
     def _succeed_receipts(self, payment_id: str) -> None:
+        if self.receipts_delayed:
+            return
         for r in self.receipts:
             if r.get("payment_id") == payment_id:
                 r["status"], r["fiscal_document_number"] = "succeeded", "1001"
