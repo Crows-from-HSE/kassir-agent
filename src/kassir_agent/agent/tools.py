@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -266,6 +267,35 @@ def _compact_product(p: dict) -> dict:
     return data
 
 
+# Ошибка для модели — инструкция к следующему шагу, а не машинный код (доклад организаторов про MCP).
+CATALOG_NEXT_STEP = {
+    "catalog_unavailable": "Система продавца сейчас не отвечает. Не называй цены и наличие по памяти: извинись, "
+    "предложи повторить через минуту или позвать сотрудника (call_human).",
+    "unavailable": "Этого уже нет на выбранное время. Предложи варианты из alternatives или другое время (get_slots).",
+    "price_changed": "Цена изменилась. Назови гостю новую цену и оформи заказ заново (propose_order).",
+    "validation_error": "Каталог не принял параметры. Возьми id из search_products, время — ISO 8601 с поясом, "
+    "и повтори вызов.",
+    "not_found": "Такого нет в каталоге. Найди позицию через search_products и используй её id.",
+}
+CATALOG_NEXT_STEP["catalog_error"] = CATALOG_NEXT_STEP["catalog_unavailable"]
+CATALOG_DEFAULT_STEP = (
+    "Коротко объясни гостю без технических деталей и предложи выход: повторить, выбрать другое или позвать сотрудника."
+)
+PAYMENT_NEXT_STEP = (
+    "ЮKassa не ответила или отклонила запрос. Не говори, что оплата прошла, и не оформляй заказ повторно: "
+    "предложи гостю проверить ещё раз через минуту (check_payment) или позвать сотрудника (call_human)."
+)
+API_NEXT_STEP = "Объясни гостю причину своими словами и не повторяй то же действие без изменений."
+
+
+def _model_error(code: str, message: str, next_step: str, **extra: Any) -> dict:
+    data: dict[str, Any] = {"error": code, "next_step": next_step}
+    # HTTP-коды и пустые тексты модели не помогают — оставляем только понятное человеку.
+    if message and not re.fullmatch(r"(HTTP )?\d{3}.*", message.strip()):
+        data["message"] = message
+    return data | extra
+
+
 class ToolExecutor:
     def __init__(self, concierge: Concierge):
         self.c = concierge
@@ -279,15 +309,17 @@ class ToolExecutor:
         try:
             return await handler(turn, **args)
         except TypeError as exc:
-            return {"error": f"Неверные аргументы: {exc}"}
+            return _model_error("bad_arguments", str(exc), "Сверь аргументы со схемой инструмента и повтори вызов.")
         except ToolUserError as exc:
             return {"error": str(exc)}
         except CatalogError as exc:
-            return exc.for_model()
+            extra = {k: exc.details[k] for k in ("items", "alternatives", "reason") if k in exc.details}
+            step = CATALOG_NEXT_STEP.get(exc.code, CATALOG_DEFAULT_STEP)
+            return _model_error(exc.code, exc.message, step, **extra)
         except ApiError as exc:
-            return {"error": exc.code, "message": exc.message}
+            return _model_error(exc.code, exc.message, API_NEXT_STEP)
         except PaymentProviderError as exc:
-            return {"error": "payment_provider", "message": str(exc)}
+            return _model_error("payment_provider", str(exc), PAYMENT_NEXT_STEP)
 
     async def _t_search_products(self, turn: Turn, **params: Any) -> dict:
         data = await turn.catalog.search_products(**params)
