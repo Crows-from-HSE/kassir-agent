@@ -1612,11 +1612,12 @@ components:
 
     ConfirmationAction:
       type: string
-      enum: [create_payment, create_invoice, cancel_order, recurring_charge, create_split, cover_split, cancel_split]
+      enum: [create_payment, create_invoice, create_booking, cancel_order, recurring_charge, create_split, cover_split, cancel_split]
       description: |
         Что произойдёт после `approve`:
         - `create_payment` — разовый платёж и ссылка на оплату;
         - `create_invoice` — счёт с корзиной и сроком действия;
+        - `create_booking` — бесплатная запись без оплаты (например, пробный урок), кнопка «Записаться»;
         - `cancel_order` — отмена заказа и возврат денег;
         - `recurring_charge` — списание по сохранённому способу оплаты (подписка);
         - `create_split` — запуск сбора долей;

@@ -424,7 +424,10 @@ class Concierge:
         valid_until = parse_dt(quote.get("valid_until"))
         if valid_until and valid_until < expires:
             expires = valid_until
-        action = "create_invoice" if merchant.yookassa.payment_mode == "invoice" else "create_payment"
+        if total == 0:
+            action = "create_booking"  # бесплатная запись: платежа не будет
+        else:
+            action = "create_invoice" if merchant.yookassa.payment_mode == "invoice" else "create_payment"
         conf = {
             "id": new_id("cnf"),
             "guest_id": guest["id"],
@@ -519,7 +522,7 @@ class Concierge:
         order = self.store.get("orders", conf["order_id"])
         try:
             async with self._order_locks[order["id"]]:
-                if conf["action"] in ("create_invoice", "create_payment"):
+                if conf["action"] in ("create_invoice", "create_payment", "create_booking"):
                     result = await self._approve_payment(conf, order, merchant, chat)
                 elif conf["action"] == "cancel_order":
                     result = await self._approve_cancel(conf, order, merchant, chat)

@@ -316,7 +316,7 @@ def test_free_booking_without_payment(env: Env):
         items=[{"product_id": "trial-lesson", "quantity": 1, "starts_at": "2026-12-06T18:00:00+03:00"}],
         delivery=None,
     )
-    assert conf["total"]["value"] == "0.00" and conf["action"] == "create_payment"
+    assert conf["total"]["value"] == "0.00" and conf["action"] == "create_booking"
     _, result = env.call(
         "POST", f"/confirmations/{conf['id']}", "/confirmations/{confirmation_id}", json={"decision": "approve"}
     )
