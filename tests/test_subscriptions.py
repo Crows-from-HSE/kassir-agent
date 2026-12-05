@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
+from kassir_agent.ids import iso, parse_dt
 from tests.conftest import Env
 from tests.test_flow import block, open_chat, pay, say
 
@@ -78,8 +81,11 @@ def test_recurring_charge_only_after_confirmation(env: Env):
     _, again = staff_bill(env, sub_id)
     assert again["id"] == card["id"]  # повторный запрос не плодит карточки
 
+    first_due = env.concierge.store.get("subscriptions", sub_id)["next_charge_at"]
     approve(env, card["id"])
     env.client.portal.call(env.concierge.poll_payments)
+    renewed = env.concierge.store.get("subscriptions", sub_id)["next_charge_at"]
+    assert renewed[:10] == iso(parse_dt(first_due) + timedelta(days=30))[:10]  # досрочно — месяц не теряется
     charge = [args for name, args in env.gateway.calls if name == "create_payment"][-1]
     assert charge["payment_method_id"].startswith("fake-pm-") and charge["receipt"]
     _, order = env.call("GET", f"/orders/{card['order_id']}", "/orders/{order_id}")
@@ -142,3 +148,17 @@ def test_subscription_rules(env: Env):
     env.llm.then_text("Нет абонементов.")
     say(env, hotel_chat["id"], "Абонемент на ужины")
     assert "нет абонементов" in env.llm.tool_results()[-1]["error"]
+
+
+def test_recurring_charge_with_bank_confirmation(env: Env):
+    chat, conf = subscribe(env)
+    pay(env, approve(env, conf["id"])["payment_link"]["payment_id"])
+    sub_id = env.call("GET", "/subscriptions")[1]["items"][0]["id"]
+    env.gateway.recurring_needs_3ds = True
+    _, card = staff_bill(env, sub_id)
+    result = approve(env, card["id"])
+    link = result["payment_link"]
+    assert link["payment_url"] and "подтвердить списание" in result["messages"][0]["text"]
+    pay(env, link["payment_id"])
+    _, order = env.call("GET", f"/orders/{card['order_id']}", "/orders/{order_id}")
+    assert order["status"] == "paid"

@@ -332,6 +332,7 @@ class FakeGateway:
         self.calls: list[tuple[str, dict]] = []
         self.fail_next: str | None = None
         self.save_method: set[str] = set()
+        self.recurring_needs_3ds = False  # как в тестовом магазине: банк просит подтвердить автосписание
 
     def _maybe_fail(self, tool: str) -> None:
         if self.fail_next == tool:
@@ -357,13 +358,13 @@ class FakeGateway:
         pid = "fake-" + new_id("pay", 12)
         if save_payment_method == "required":
             self.save_method.add(pid)
-        status = "succeeded" if payment_method_id else "pending"
+        instant = bool(payment_method_id) and not self.recurring_needs_3ds
         info = PaymentInfo(
             id=pid,
-            status=status,
+            status="succeeded" if instant else "pending",
             amount=amount(total),
-            payment_url=None if payment_method_id else f"{self._base}/dev/pay/{pid}",
-            paid_at=iso(now()) if payment_method_id else None,
+            payment_url=None if instant else f"{self._base}/dev/pay/{pid}",
+            paid_at=iso(now()) if instant else None,
         )
         self.payments[pid] = info
         if receipt:

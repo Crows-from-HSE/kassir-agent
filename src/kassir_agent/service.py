@@ -664,13 +664,25 @@ class Concierge:
             payment = self.store.get("payments", order["payment_ids"][-1])
             self._spawn(self._refresh_quietly(payment))
             messages = []
-            if chat:
+            if chat and link.get("payment_url"):
+                messages.append(
+                    self.add_message(
+                        chat,
+                        "agent",
+                        f"Банк просит подтвердить списание {human(total)} с сохранённой карты — откройте по кнопке.",
+                        [{"type": "payment_link", "payment_link": link}],
+                    )
+                )
+            elif chat:
                 messages.append(
                     self.add_message(
                         chat, "agent", f"Списываю {human(total)} с сохранённой карты — сообщу, как пройдёт."
                     )
                 )
-            return {"order": self.order_summary(order), "messages": messages}
+            result = {"order": self.order_summary(order), "messages": messages}
+            if link.get("payment_url"):
+                result["payment_link"] = link
+            return result
         messages = []
         if chat:
             word = "Счёт" if merchant.yookassa.payment_mode == "invoice" else "Ссылка на оплату"
@@ -715,6 +727,8 @@ class Concierge:
             )
             # Статус всегда сверяем отдельно: даже мгновенный succeeded должен пройти через _on_paid (бронь, чек).
             payment = {"id": info.id, "kind": "recurring", "status": "pending"}
+            if info.payment_url:  # банк попросил подтвердить списание (3-D Secure) — нужна ссылка
+                payment |= {"payment_url": info.payment_url, "expires_at": iso(expires)}
         elif merchant.yookassa.payment_mode == "invoice" and not order.get("subscription_plan"):
             cart = [
                 {"description": it["description"], "price": it["amount"], "quantity": it["quantity"]}
@@ -755,7 +769,7 @@ class Concierge:
         self.store.put("payments", payment)
         order.setdefault("payment_ids", []).append(payment["id"])
         self._touch(order)
-        if subscription:
+        if subscription and not payment.get("payment_url"):
             return {"payment_id": payment["id"], "amount": payment["amount"]}
         if not payment.get("payment_url"):
             raise PaymentProviderError("ЮKassa не вернула ссылку на оплату")
@@ -1147,7 +1161,9 @@ class Concierge:
         """После оплаты: первый платёж создаёт абонемент, повторный двигает дату следующего списания."""
         if order.get("subscription_id"):
             sub = self.store.get("subscriptions", order["subscription_id"])
-            sub["next_charge_at"] = iso(now() + timedelta(days=sub["period_days"]))
+            # Оплаченный период продолжается с даты прошлого срока, даже если продлили досрочно.
+            base = max(now(), parse_dt(sub["next_charge_at"]))
+            sub["next_charge_at"] = iso(base + timedelta(days=sub["period_days"]))
             sub["last_charged_at"] = iso(now())
             sub.pop("pending_confirmation_id", None)
             sub.setdefault("order_ids", []).append(order["id"])
