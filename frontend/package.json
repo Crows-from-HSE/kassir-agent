@@ -1,0 +1,52 @@
+{
+  "name": "kassir-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:widget": "vite build --config vite.widget.config.ts",
+    "build:all": "bun run build && bun run build:widget",
+    "preview": "vite preview",
+    "gen:api": "openapi-typescript ../docs/api/backend-api.yaml -o src/shared/api/schema.d.ts && bun fmt src/shared/api/schema.d.ts",
+    "mock": "bunx @stoplight/prism-cli mock ../docs/api/backend-api.yaml -p 4010",
+    "check": "bun check",
+    "lint": "oxlint src tests --deny-warnings && bun run lint:arch && bun run lint:tokens",
+    "lint:arch": "bun tests/architecture/check-fsd.ts",
+    "lint:tokens": "bun tests/architecture/check-tokens.ts",
+    "fmt": "bun fmt src tests index.html package.json tsconfig.json vite.config.ts vite.widget.config.ts .oxlintrc.json ARCHITECTURE.md DESIGN.md README.md",
+    "fmt:check": "bun fmt --check src tests index.html package.json tsconfig.json vite.config.ts vite.widget.config.ts .oxlintrc.json ARCHITECTURE.md DESIGN.md README.md",
+    "test": "bun test",
+    "test:a11y": "bun test tests/a11y",
+    "test:coverage": "bun test --coverage",
+    "ci": "bun run check && bun run lint && bun run fmt:check && bun run test && bun run build:all",
+    "preview:test": "vite preview --port 4173 --strictPort"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.14",
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "openapi-typescript": "^7.13.0",
+    "oxlint": "^1.96.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "5.9",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.4",
+    "lucide-react": "^1.86.0",
+    "openapi-fetch": "^0.17.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router": "^8.5.3"
+  }
+}

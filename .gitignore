@@ -23,3 +23,5 @@ data/
 # Фронтенд
 node_modules/
 frontend/dist/
+frontend/coverage/
+frontend/test-results/
