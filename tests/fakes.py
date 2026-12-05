@@ -49,6 +49,15 @@ PRODUCTS = {
         ],
         "split_allowed": False,
     },
+    "gazebo": {
+        "id": "gazebo",
+        "title": "Беседка с мангалом",
+        "category_id": "leisure",
+        "availability_type": "rental",
+        "pricing_model": "per_item",
+        "price_from": {"value": "1000.00", "currency": "RUB"},
+        "split_allowed": True,
+    },
     "kids-minecraft": {
         "id": "kids-minecraft",
         "title": "Программирование в Minecraft",

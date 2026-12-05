@@ -33,6 +33,7 @@ from kassir_agent.payments.receipts import (
     receipt_lines,
 )
 from kassir_agent.settings import Settings
+from kassir_agent.splits import SplitManager
 from kassir_agent.store import Store
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class Concierge:
         self._chat_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._order_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._background: set[asyncio.Task] = set()
+        self.splits = SplitManager(self)
 
     # ------------------------------------------------------------------ гости
 
@@ -290,7 +292,11 @@ class Concierge:
             "payments": payments,
             "refunds": refunds,
             "can_cancel": order["status"] in ("awaiting_payment", "paid"),
-            "can_split": False,
+            "can_split": bool(
+                order["status"] == "awaiting_payment"
+                and order.get("split_allowed")
+                and (self.splits.for_order(order) or {}).get("status") not in ("awaiting_confirmation", "collecting")
+            ),
             "updated_at": order["updated_at"],
         }
         for key in ("delivery", "split_id", "chat_id", "subscription_id"):
@@ -426,6 +432,8 @@ class Concierge:
             order["comment"] = comment[:300]
         if subscription:
             order["subscription_plan"] = subscription
+        elif total > 0:
+            order["split_allowed"] = await self.splits.splittable(merchant, lines)
         self.store.put("orders", order)
 
         warnings = list(quote.get("warnings") or [])
@@ -503,6 +511,7 @@ class Concierge:
         if order and order["status"] == "awaiting_confirmation":
             self._touch(order, status="canceled")
         self._subscription_card_closed(conf)
+        self.splits.on_card_closed(conf)
         return updated
 
     def _subscription_card_closed(self, conf: dict) -> None:
@@ -539,7 +548,10 @@ class Concierge:
             messages = []
             order = self.store.get("orders", conf["order_id"])
             self._subscription_card_closed(conf)
-            if conf["action"] == "cancel_order":
+            self.splits.on_card_closed(conf)
+            if conf["action"] in ("create_split", "cover_split", "cancel_split"):
+                text = "Хорошо, ничего не меняю."
+            elif conf["action"] == "cancel_order":
                 text = "Хорошо, заказ остаётся в силе."
             elif conf["action"] == "recurring_charge":
                 if order and order["status"] == "awaiting_confirmation":
@@ -564,6 +576,12 @@ class Concierge:
             async with self._order_locks[order["id"]]:
                 if conf["action"] in ("create_invoice", "create_payment", "create_booking", "recurring_charge"):
                     result = await self._approve_payment(conf, order, merchant, chat)
+                elif conf["action"] == "create_split":
+                    result = await self.splits.approve_create(conf, order, merchant, chat)
+                elif conf["action"] == "cover_split":
+                    result = await self.splits.approve_cover(conf, order, merchant, chat)
+                elif conf["action"] == "cancel_split":
+                    result = await self.splits.approve_cancel(conf, order, merchant, chat)
                 elif conf["action"] == "cancel_order":
                     result = await self._approve_cancel(conf, order, merchant, chat)
                 else:
@@ -823,7 +841,9 @@ class Concierge:
         if status == "succeeded":
             payment["paid_at"] = payment.get("paid_at") or iso(now())
         self.store.put("payments", payment)
-        if status == "succeeded":
+        if payment["kind"] in ("split_share", "split_cover"):
+            await self.splits.on_payment(payment, merchant)
+        elif status == "succeeded":
             await self._on_paid(payment, merchant)
         elif status == "canceled":
             await self._on_payment_canceled(payment)
@@ -882,26 +902,8 @@ class Concierge:
                 log.info("late payment %s refunded with %s", payment["id"], refund and refund["id"])
                 return
 
-            catalog = self.catalogs.for_merchant(merchant)
             provider_payment_id = payment.get("provider_payment_id") or payment["id"]
-            booking = None
-            problem = None
-            for attempt in range(2):
-                try:
-                    if attempt:
-                        hold = await self._hold(merchant, order)
-                        self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
-                    booking = await catalog.create_booking(
-                        order["hold_id"],
-                        order["id"],
-                        provider_payment_id,
-                        self._guest_block(order),
-                        order.get("comment"),
-                    )
-                    break
-                except CatalogError as exc:
-                    problem = exc
-                    log.warning("booking for %s failed (attempt %s): %s", order["id"], attempt, exc)
+            booking, problem = await self._book(order, merchant, provider_payment_id)
             if booking is None:
                 text = f"Оплата прошла, но {_catalog_problem(problem)}"
                 if merchant.rules.auto_refund_if_booking_failed:
@@ -934,6 +936,26 @@ class Concierge:
                 )
                 self._remember(chat, f"[система] Заказ {order['number']} оплачен и подтверждён.")
 
+    async def _book(
+        self, order: dict, merchant: MerchantConfig, payment_ref: str
+    ) -> tuple[dict | None, CatalogError | None]:
+        """Бронь после оплаты. Резерв истёк — пробуем один раз заново: пересчёт, резерв, бронь."""
+        catalog = self.catalogs.for_merchant(merchant)
+        problem = None
+        for attempt in range(2):
+            try:
+                if attempt or not order.get("hold_id"):
+                    hold = await self._hold(merchant, order)
+                    self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
+                booking = await catalog.create_booking(
+                    order["hold_id"], order["id"], payment_ref, self._guest_block(order), order.get("comment")
+                )
+                return booking, None
+            except CatalogError as exc:
+                problem = exc
+                log.warning("booking for %s failed (attempt %s): %s", order["id"], attempt, exc)
+        return None, problem
+
     async def _receipt_note(self, merchant: MerchantConfig, payment_id: str, order: dict) -> str:
         if not merchant.receipt.enabled:
             return ""
@@ -951,6 +973,7 @@ class Concierge:
 
     async def poll_payments(self) -> None:
         await self.bill_due_subscriptions()
+        await self.splits.tick()
         for payment in self.store.find("payments", "status IN ('pending', 'waiting_for_capture')"):
             try:
                 await self.refresh_payment(payment)
@@ -1047,16 +1070,25 @@ class Concierge:
         return {"order": self.order_summary(order), "messages": messages}
 
     async def _refund(
-        self, order: dict, merchant: MerchantConfig, refund_total: Decimal, reason: str, payment: dict | None = None
+        self,
+        order: dict,
+        merchant: MerchantConfig,
+        refund_total: Decimal,
+        reason: str,
+        payment: dict | None = None,
+        *,
+        items: list[dict] | None = None,
+        customer: dict | None = None,
     ) -> dict | None:
         if payment is None:
             paid = self.store.find("payments", "order_id = ? AND status = 'succeeded'", (order["id"],))
             if not paid:
                 return None
             payment = paid[-1]
-        contact = order.get("contact") or {}
-        customer = customer_block(contact.get("email"), contact.get("phone"))
-        receipt = build_refund_receipt(merchant, order["items"], refund_total, customer)
+        if customer is None:
+            contact = order.get("contact") or {}
+            customer = customer_block(contact.get("email"), contact.get("phone"))
+        receipt = build_refund_receipt(merchant, items or order["items"], refund_total, customer)
         provider_id = payment.get("provider_payment_id") or payment["id"]
         info = await self.gateway.create_refund(
             merchant, payment_id=provider_id, total=refund_total, description=reason, receipt=receipt

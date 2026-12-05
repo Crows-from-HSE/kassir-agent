@@ -73,6 +73,28 @@ class EscalateRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
 
 
+class AmountIn(BaseModel):
+    value: str = Field(pattern=r"^\d+\.\d{2}$")
+    currency: Literal["RUB"] = "RUB"
+
+
+class ParticipantIn(BaseModel):
+    name: str | None = Field(default=None, max_length=50)
+    amount: AmountIn | None = None
+
+
+class CreateSplitRequest(BaseModel):
+    order_id: str
+    mode: Literal["equal", "custom"]
+    participants: list[ParticipantIn] = Field(min_length=2, max_length=20)
+    deadline: str
+
+
+class PayShareRequest(BaseModel):
+    payer_name: str | None = Field(default=None, max_length=50)
+    payer_email: str | None = Field(default=None, max_length=254)
+
+
 class StaffMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
@@ -202,6 +224,57 @@ async def cancel_order(order_id: str, guest: Guest, svc: Svc, body: CancelOrderR
             [{"type": "confirmation", "confirmation": svc.confirmation_view(conf)}],
         )
     return svc.confirmation_view(conf)
+
+
+def _post_card(svc: Concierge, conf: dict, text: str) -> None:
+    """Карточку, созданную кнопкой на фронте, тоже показываем в чате — история заказа в одном месте."""
+    chat = svc.store.get("chats", conf.get("chat_id") or "")
+    if chat:
+        svc.add_message(chat, "agent", text, [{"type": "confirmation", "confirmation": svc.confirmation_view(conf)}])
+
+
+@router.post("/splits", status_code=201)
+async def create_split(body: CreateSplitRequest, guest: Guest, svc: Svc) -> dict:
+    participants = [p.model_dump(exclude_none=True) for p in body.participants]
+    split, conf = await svc.splits.create(guest, body.order_id, body.mode, participants, body.deadline)
+    _post_card(svc, conf, "Проверьте доли и подтвердите сбор.")
+    return svc.splits.view(split)
+
+
+@router.get("/splits/{split_id}")
+def get_split(split_id: str, guest: Guest, svc: Svc) -> dict:
+    return svc.splits.view(svc.splits.for_organizer(guest, split_id))
+
+
+@router.post("/splits/{split_id}/cover", status_code=201)
+async def cover_split(split_id: str, guest: Guest, svc: Svc) -> dict:
+    conf = await svc.splits.request_cover(guest, split_id)
+    _post_card(svc, conf, "Подтвердите доплату за свободные доли.")
+    return svc.confirmation_view(conf)
+
+
+@router.post("/splits/{split_id}/cancel", status_code=201)
+async def cancel_split(split_id: str, guest: Guest, svc: Svc) -> dict:
+    conf = await svc.splits.request_cancel(guest, split_id)
+    _post_card(svc, conf, "Подтвердите отмену сбора.")
+    return svc.confirmation_view(conf)
+
+
+@router.get("/public/splits/{public_token}")
+def get_public_split(public_token: str, svc: Svc) -> dict:
+    return svc.splits.public_view(svc.splits.by_token(public_token))
+
+
+@router.post("/public/splits/{public_token}/shares/{share_id}/payment", status_code=201)
+async def pay_share(
+    public_token: str,
+    share_id: str,
+    svc: Svc,
+    idempotence_key: Annotated[str | None, Header(alias="Idempotence-Key")] = None,
+    body: PayShareRequest | None = None,
+) -> dict:
+    body = body or PayShareRequest()
+    return await svc.splits.pay_share(public_token, share_id, idempotence_key, body.payer_name, body.payer_email)
 
 
 @router.get("/subscriptions")

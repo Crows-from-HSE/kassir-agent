@@ -2500,6 +2500,10 @@ components:
           type: string
           maxLength: 50
           description: Имя плательщика. Обязательно, если у доли нет имени.
+        payer_email:
+          type: string
+          format: email
+          description: Почта для чека. Без неё чек уйдёт на контакт организатора.
           example: Олег
 
     EscalateRequest:
