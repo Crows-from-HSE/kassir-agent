@@ -158,7 +158,7 @@ export function WidgetShell({
             // Safe-area: на iPhone композер и крестик не должны уезжать
             // под «домашнюю полоску»/вырез (`viewport-fit=cover`, §1.2).
             "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
-            "sm:static sm:mb-3 sm:h-[min(34rem,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] sm:w-96 sm:rounded-card sm:pt-0 sm:pb-0 sm:shadow-overlay",
+            "sm:static sm:mx-4 sm:mb-3 sm:h-[min(34rem,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] sm:w-96 sm:rounded-card sm:pt-0 sm:pb-0 sm:shadow-overlay",
           )}
         >
           <div className="flex items-center justify-between gap-2 border-b border-line bg-surface px-4 py-2.5 sm:hidden">

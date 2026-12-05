@@ -1023,3 +1023,105 @@ describe("corner: сбой сети и 500 с восстановлением п�
     ).toBeTruthy();
   });
 });
+
+describe("E2E 6: продление подписки (recurring_charge) и 3-DS", () => {
+  const SUB_CONFIRMATION: Confirmation = {
+    ...CONFIRMATION,
+    id: "cnf_sub",
+    action: "recurring_charge",
+    title: "Продление: Программирование в Minecraft",
+    total: rub("4900.00"),
+  };
+
+  test("«Списать с сохранённой карты» → approve → payment_link открывается как безопасная ссылка", async () => {
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/merchants/park-hotel") return json(MERCHANT);
+
+      if (method === "POST" && path === "/chats") {
+        return json(
+          {
+            chat: CHAT,
+            messages: [
+              message("msg_sub_1", {
+                text: "Продлеваем абонемент на следующий период?",
+                blocks: [{ type: "confirmation", confirmation: SUB_CONFIRMATION }],
+              }),
+            ],
+          },
+          201,
+        );
+      }
+
+      if (method === "POST" && path === "/confirmations/cnf_sub") {
+        // 3-D Secure: после подтверждения приходит ссылка на досписывание.
+        return json({
+          confirmation: { ...SUB_CONFIRMATION, status: "approved" },
+          payment_link: PAYMENT_LINK,
+          messages: [
+            message("msg_sub_2", {
+              text: "Откройте страницу банка, чтобы подтвердить списание.",
+              blocks: [{ type: "payment_link", payment_link: PAYMENT_LINK }],
+            }),
+          ],
+        });
+      }
+
+      return notFound();
+    });
+
+    renderApp(<AgentChat merchantId="park-hotel" pollEnabled={false} />, {
+      fetch: backend.fetch,
+    });
+
+    const approve = await screen.findByRole("button", { name: "Списать с сохранённой карты" });
+    fireEvent.click(approve);
+
+    const link = await screen.findByRole("link", { name: "Открыть ссылку" });
+    expect(link.getAttribute("href")).toBe(PAYMENT_LINK.payment_url);
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(postCalls(backend, "/confirmations/cnf_sub")).toBe(1);
+  });
+
+  test("повторный клик по «Списать с сохранённой карты» не создаёт второе списание", async () => {
+    let decisionCalls = 0;
+
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/merchants/park-hotel") return json(MERCHANT);
+      if (method === "POST" && path === "/chats") {
+        return json(
+          {
+            chat: CHAT,
+            messages: [
+              message("msg_sub_1", {
+                blocks: [{ type: "confirmation", confirmation: SUB_CONFIRMATION }],
+              }),
+            ],
+          },
+          201,
+        );
+      }
+      if (method === "POST" && path === "/confirmations/cnf_sub") {
+        decisionCalls += 1;
+        return json({
+          confirmation: { ...SUB_CONFIRMATION, status: "approved" },
+          payment_link: PAYMENT_LINK,
+          messages: [],
+        });
+      }
+      return notFound();
+    });
+
+    renderApp(<AgentChat merchantId="park-hotel" pollEnabled={false} />, {
+      fetch: backend.fetch,
+    });
+
+    const approve = (await screen.findByRole("button", {
+      name: "Списать с сохранённой карты",
+    })) as HTMLButtonElement;
+
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    await waitFor(() => expect(decisionCalls).toBe(1));
+    expect(decisionCalls).toBe(1);
+  });
+});

@@ -11,10 +11,10 @@ export const isBrandColor = (value: string): boolean => BRAND_COLOR_PATTERN.test
 
 export const DEFAULT_BRAND_VAR = "var(--k-color-brand)";
 
-/* Токены Т-Банка, между которыми выбираем цвет текста на бренде:
-   белый и чернила --tui-text-primary-on-accent-1. */
-export const ON_BRAND_LIGHT_VAR = "var(--k-tbank-white)";
-export const ON_BRAND_DARK_VAR = "var(--k-tbank-ink)";
+/* Токены, между которыми выбираем цвет текста на бренде:
+   белый и чернила (--k-palette-ink). */
+export const ON_BRAND_LIGHT_VAR = "var(--k-palette-white)";
+export const ON_BRAND_DARK_VAR = "var(--k-palette-ink)";
 
 /** WCAG 2.0 AA, критерий 1.4.3 — обычный текст. */
 export const AA_MIN_CONTRAST = 4.5;
@@ -44,7 +44,7 @@ const BLACK_RGB: Rgb = { r: 0, g: 0, b: 0 };
 const WHITE_RGB: Rgb = { r: CHANNEL_MAX, g: CHANNEL_MAX, b: CHANNEL_MAX };
 
 /* Канвас обеих тем — те же значения, что `--k-bg-canvas` в tokens.css
-   (белый в светлой, `--k-tbank-base-dark` в тёмной). Нужны, чтобы проверить
+   (белый в светлой, `--k-palette-base-dark` в тёмной). Нужны, чтобы проверить
    полупрозрачный `brand-soft`-тинт на обоих фонах. Совпадение с токенами
    проверяет tests/a11y/brand-theme.test.ts. */
 const LIGHT_CANVAS_RGB: Rgb = { r: 255, g: 255, b: 255 };
@@ -105,7 +105,7 @@ export function contrastRatio(firstLuminance: number, secondLuminance: number): 
 
 /**
  * Шаг производных цветов бренда: 8 % — состояние наведения заметно глазу,
- * но остаётся тем же брендом (у Т-Банка палитра отличается именно на столько).
+ * но остаётся тем же брендом (в палитре проекта шаг именно такой).
  */
 const DERIVATION_STEP = 0.08;
 const MAX_DERIVATION_STEPS = 12;
@@ -133,7 +133,7 @@ function deriveBrandHover(brand: string, onBrandLuminance: number): string | nul
 }
 
 /* Тинт бренда для мягких поверхностей (`bg-brand-soft`): доля цвета в фоне.
-   0.30 совпадает с текущим `--k-tbank-yellow-pale`, поэтому дефолтный жёлтый
+   0.30 совпадает с текущим `--k-palette-yellow-pale`, поэтому дефолтный жёлтый
    бренд выглядит как раньше. Если тинт съедает контраст основного текста
    хотя бы в одной теме — доля уменьшается: поверхность приближается канвасу,
    а контраст — к гарантированно проходной паре «текст / канвас». */
@@ -189,8 +189,8 @@ export interface BrandTheme {
 /**
  * Подбирает пару «бренд + текст на бренде» и производные от неё цвета.
  *
- * Произвольный цвет продавца может не дать AA ни с белым, ни с чернилами
- * Т-Банка — или из него не получается контрастное состояние наведения.
+ * Произвольный цвет продавца может не дать AA ни с белым, ни с чернилами —
+ * или из него не получается контрастное состояние наведения.
  * Такой цвет отклоняем целиком: виджет остаётся на жёлтом бренде
  * по умолчанию, а не показывает нечитаемый текст (в т.ч. в `:hover`).
  */

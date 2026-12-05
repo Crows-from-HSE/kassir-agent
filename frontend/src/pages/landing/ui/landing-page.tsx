@@ -17,7 +17,11 @@ const FALLBACK_MERCHANTS = [
     short_description: "Ресторан, спа, прокат и беседки",
   },
   { id: "flower-shop", name: "Цветочный магазин", short_description: "Букеты, доставка, подписка" },
-  { id: "mastersam", name: "Мастерсам", short_description: "Курсы и регулярные занятия" },
+  {
+    id: "mastersam",
+    name: "Школа ИТ-курсов (демо)",
+    short_description: "Курсы и регулярные занятия",
+  },
 ] as const;
 
 export function LandingPage() {

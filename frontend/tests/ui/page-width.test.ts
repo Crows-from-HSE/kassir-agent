@@ -24,7 +24,9 @@ const walk = (dir: string, out: string[] = []): string[] => {
   return out;
 };
 
-const pageFiles = walk(join(SRC, "pages")).filter((file) => /\/ui\/[^/]+\.tsx$/.test(file));
+// Разделитель пути обязателен в обе стороны: на Windows `/ui/` не матчится,
+// и раньше тест молча не сканировал ни одной страницы (проходил «вхолостую»).
+const pageFiles = walk(join(SRC, "pages")).filter((file) => /[\\/]ui[\\/][^\\/]+\.tsx$/.test(file));
 
 type Width = "app" | "reading" | "full";
 
@@ -40,6 +42,12 @@ const widthByPage = new Map(
 );
 
 describe("Ширина страницы не зависит от скроллбара", () => {
+  test("страницы вообще найдены (иначе проверки ниже пустые)", () => {
+    // Защита от «зелёного» теста: кривой разделитель пути на Windows
+    // оставлял список пустым, и все инварианты выполнялись ни на чём.
+    expect(pageFiles.length).toBeGreaterThan(0);
+  });
+
   test("желоб вертикального скроллбара зарезервирован всегда", () => {
     expect(STYLES).toContain("scrollbar-gutter: stable");
     // Фолбэк для браузеров без scrollbar-gutter.

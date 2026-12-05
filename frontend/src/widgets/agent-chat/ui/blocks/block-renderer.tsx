@@ -25,7 +25,7 @@ const CONFIRMATION_LABELS: Record<ConfirmationAction, { title: string; approve: 
   create_invoice: { title: "Счёт на оплату", approve: "Подтвердить счёт" },
   create_booking: { title: "Бесплатная запись", approve: "Записаться" },
   cancel_order: { title: "Отмена заказа", approve: "Подтвердить отмену" },
-  recurring_charge: { title: "Оплата по подписке", approve: "Подтвердить списание" },
+  recurring_charge: { title: "Продление подписки", approve: "Списать с сохранённой карты" },
   create_split: { title: "Сбор вскладчину", approve: "Создать сбор" },
   cover_split: { title: "Доплата остатка", approve: "Доплатить остаток" },
   cancel_split: { title: "Отмена сбора", approve: "Отменить и вернуть доли" },

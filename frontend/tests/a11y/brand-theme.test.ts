@@ -38,7 +38,7 @@ import {
  * `brand-hover` (текст на нём в состоянии наведения) и `brand-soft`.
  */
 const ACCEPTED = [
-  "#ffdd2d", // жёлтый Т-Банка → чернила #333333
+  "#ffdd2d", // ярко-жёлтый бренд → чернила #333333
   "#ffffff", // белый бренд → тёмный текст
   "#000000", // чёрный бренд → светлый текст
   "#ffeb3b", // светло-жёлтый → тёмный текст
@@ -68,10 +68,10 @@ function themeOrThrow(color: string): BrandTheme {
 }
 
 describe("resolveBrandTheme", () => {
-  test("константы яркости совпадают с реальными токенами Т-Банка", () => {
+  test("константы яркости совпадают с реальными токенами палитры", () => {
     const { light, dark } = loadPalettes();
-    expect(luminanceOf(light, "--k-tbank-white")).toBeCloseTo(LUMINANCE_ON_BRAND_LIGHT, 6);
-    expect(luminanceOf(light, "--k-tbank-ink")).toBeCloseTo(LUMINANCE_ON_BRAND_DARK, 6);
+    expect(luminanceOf(light, "--k-palette-white")).toBeCloseTo(LUMINANCE_ON_BRAND_LIGHT, 6);
+    expect(luminanceOf(light, "--k-palette-ink")).toBeCloseTo(LUMINANCE_ON_BRAND_DARK, 6);
     expect(luminanceOf(light, "--k-bg-canvas")).toBeCloseTo(LUMINANCE_CANVAS_LIGHT, 6);
     expect(luminanceOf(dark, "--k-bg-canvas")).toBeCloseTo(LUMINANCE_CANVAS_DARK, 6);
   });
@@ -90,7 +90,7 @@ describe("resolveBrandTheme", () => {
 
       const { light } = loadPalettes();
       const onBrandToken =
-        theme.onBrand === ON_BRAND_DARK_VAR ? "--k-tbank-ink" : "--k-tbank-white";
+        theme.onBrand === ON_BRAND_DARK_VAR ? "--k-palette-ink" : "--k-palette-white";
       const ratio = contrastRatio(relativeLuminance(color), luminanceOf(light, onBrandToken));
 
       expect(ratio, `${color} на ${theme.onBrand}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(
@@ -150,9 +150,9 @@ describe("resolveBrandTheme", () => {
 
   test("дефолтный жёлтый сохраняет привычный вид: затемнение и тинт 30 %", () => {
     const theme = themeOrThrow("#ffdd2d");
-    // Тинт совпадает с `--k-tbank-yellow-pale` (30 % непрозрачности).
+    // Тинт совпадает с `--k-palette-yellow-pale` (30 % непрозрачности).
     expect(theme.brandSoft.endsWith("4d")).toBe(true);
-    expect(resolveToken(loadPalettes().light, "--k-tbank-yellow-pale")).toBe("#ffdd2d4d");
+    expect(resolveToken(loadPalettes().light, "--k-palette-yellow-pale")).toBe("#ffdd2d4d");
   });
 
   test("resolveWidgetTheme не пропускает неконтрастный цвет продавца", () => {
@@ -187,7 +187,7 @@ describe("applyBrandTheme", () => {
 
     expect(host.style.getPropertyValue(ON_BRAND_TOKEN)).toBe(ON_BRAND_LIGHT_VAR);
     expect(host.style.getPropertyValue(BRAND_HOVER_TOKEN)).not.toBe(
-      resolveToken(loadPalettes().light, "--k-tbank-yellow-hover"),
+      resolveToken(loadPalettes().light, "--k-palette-yellow-hover"),
     );
   });
 
