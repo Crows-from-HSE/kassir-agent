@@ -17,6 +17,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -813,23 +814,39 @@ class Concierge:
                     and parse_dt(p.get("expires_at"))
                     and parse_dt(p["expires_at"]) > now() + timedelta(minutes=2)
                 ):
-                    return {
-                        "payment_id": p["id"],
-                        "payment_url": p["payment_url"],
-                        "amount": p["amount"],
-                        "expires_at": p["expires_at"],
-                    }
-            hold_expires = parse_dt(order.get("hold_expires_at"))
-            if not hold_expires or hold_expires < now() + timedelta(minutes=5):
-                try:
-                    hold = await self._hold(merchant, order)
-                except CatalogError as exc:
-                    raise conflict("wrong_order_status", _catalog_problem(exc)) from exc
-                self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
+                    return self._link_view(p)
+            # Пока сверяли, агент мог сам выставить новую ссылку — отдаём её, а не создаём ещё одну.
+            for p in self.store.find("payments", "order_id = ? AND status = 'pending'", (order_id,)):
+                if parse_dt(p.get("expires_at")) and parse_dt(p["expires_at"]) > now() + timedelta(minutes=2):
+                    return self._link_view(p)
             try:
-                return await self._create_payment(order, merchant)
+                return await self._fresh_link(order, merchant)
+            except CatalogError as exc:
+                raise conflict("wrong_order_status", _catalog_problem(exc)) from exc
             except PaymentProviderError as exc:
                 raise ApiError(502, "payment_provider_error", str(exc)) from exc
+
+    async def _fresh_link(self, order: dict, merchant: MerchantConfig) -> dict:
+        """Новая ссылка на оплату: продлить резерв в каталоге, если он истекает, и выставить платёж."""
+        hold_expires = parse_dt(order.get("hold_expires_at"))
+        if not hold_expires or hold_expires < now() + timedelta(minutes=5):
+            hold = await self._hold(merchant, order)
+            self._touch(order, hold_id=hold["id"], hold_expires_at=hold.get("expires_at"))
+        return await self._create_payment(order, merchant)
+
+    @staticmethod
+    def _link_view(p: dict) -> dict:
+        return {
+            "payment_id": p["id"],
+            "payment_url": p["payment_url"],
+            "amount": p["amount"],
+            "expires_at": p["expires_at"],
+        }
+
+    @staticmethod
+    def _local_time(merchant: MerchantConfig, value: str | None) -> str:
+        moment = parse_dt(value)
+        return moment.astimezone(ZoneInfo(merchant.timezone)).strftime("%H:%M") if moment else ""
 
     # ------------------------------------------------------------------ оплата
 
@@ -880,6 +897,18 @@ class Concierge:
         order = self.store.get("orders", payment["order_id"])
         chat = self.store.get("chats", order.get("chat_id") or "")
         if chat and order["status"] == "awaiting_payment":
+            merchant = self.merchant(order["merchant_id"])
+            link = await self._auto_renew(order, merchant) if payment["kind"] in ("payment", "invoice") else None
+            if link:
+                until = self._local_time(merchant, link.get("expires_at"))
+                self.add_message(
+                    chat,
+                    "agent",
+                    "Оплата не прошла или ссылка истекла, поэтому я выставил новую."
+                    + (f" Она действует до {until}." if until else ""),
+                    [{"type": "payment_link", "payment_link": link}],
+                )
+                return
             text = (
                 "Списание с сохранённой карты не прошло. Можно оплатить этот период разово по ссылке "
                 "или отключить абонемент."
@@ -1081,6 +1110,48 @@ class Concierge:
                 log.info("poll %s: %s", payment["id"], exc)
             except Exception:
                 log.exception("poll %s failed", payment["id"])
+        self.nudge_unpaid()
+
+    def nudge_unpaid(self) -> None:
+        """Напоминает гостю о неоплаченной ссылке, один раз на платёж. Шаблонный текст, без LLM."""
+        for payment in self.store.find("payments", "status = 'pending'"):
+            if payment.get("kind") not in ("payment", "invoice") or payment.get("reminded_at"):
+                continue
+            merchant = self.merchant(payment["merchant_id"])
+            minutes = merchant.rules.payment_reminder_minutes
+            created, expires = parse_dt(payment.get("created_at")), parse_dt(payment.get("expires_at"))
+            if not minutes or not created or created > now() - timedelta(minutes=minutes):
+                continue
+            if not payment.get("payment_url") or (expires and expires < now() + timedelta(minutes=2)):
+                continue  # ссылка вот-вот истечёт: дальше сработает автопродление
+            payment["reminded_at"] = iso(now())
+            self.store.put("payments", payment)
+            order = self.store.get("orders", payment["order_id"]) or {}
+            chat = self.store.get("chats", order.get("chat_id") or "")
+            if not chat or order.get("status") != "awaiting_payment" or order.get("subscription_id"):
+                continue
+            until = self._local_time(merchant, payment.get("expires_at"))
+            text = f"Напоминаю: заказ {order['number']} ждёт оплаты." + (
+                f" Ссылка действует до {until}." if until else ""
+            )
+            self.add_message(chat, "agent", text, [{"type": "payment_link", "payment_link": self._link_view(payment)}])
+
+    async def _auto_renew(self, order: dict, merchant: MerchantConfig) -> dict | None:
+        """Ссылка истекла или оплата не прошла: один раз выставляет новую. Деньги без оплаты гостем не двигаются."""
+        if (
+            order.get("subscription_id")
+            or order.get("auto_renewed_at")
+            or not merchant.rules.auto_renew_payment_link
+            or self.store.find("payments", "order_id = ? AND status = 'pending'", (order["id"],))
+        ):
+            return None
+        # Флаг ставим до первого await: второй вызов на том же заказе уже не пройдёт проверку.
+        self._touch(order, auto_renewed_at=iso(now()))
+        try:
+            return await self._fresh_link(order, merchant)
+        except (CatalogError, PaymentProviderError) as exc:
+            log.info("auto renew %s: %s", order["id"], exc)
+            return None
 
     async def run_payment_watcher(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
