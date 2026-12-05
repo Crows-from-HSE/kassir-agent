@@ -1,17 +1,22 @@
 """Операции с деньгами через MCP ЮKassa.
 
 Модель сюда не ходит: шлюз вызывает бэкенд только после подтверждения гостя.
-Списки платежей и возвратов (`get_payments_list`, `get_refunds_list`) не используются вовсе.
+
+Если ЮKassa не ответила (таймаут, обрыв), исход операции неизвестен:
+- платёж по ссылке и счёт повторяем один раз: без оплаты гостем деньги не двигаются;
+- возврат и автоплатёж вслепую не повторяем: ищем операцию в `get_refunds` / `get_payments`
+  (имена инструментов — из `tools/list` MCP хакатона).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from kassir_agent.ids import iso, new_id, now
@@ -25,6 +30,14 @@ log = logging.getLogger(__name__)
 
 class PaymentProviderError(Exception):
     """ЮKassa недоступна или отклонила операцию. Текст безопасно показывать гостю."""
+
+
+class PaymentOutcomeUnknown(PaymentProviderError):
+    """Запрос ушёл, ответа нет: операция могла пройти. Вслепую не повторять."""
+
+
+# Запас на расхождение часов при поиске операции по created_at.
+CLOCK_SKEW = timedelta(minutes=2)
 
 
 @dataclass
@@ -129,7 +142,28 @@ def _amount_of(data: dict) -> dict:
     return amount(0)
 
 
+def _created_since(data: dict, since: datetime) -> bool:
+    raw = data.get("created_at")
+    if not raw:
+        return True
+    try:
+        created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    return created >= since - CLOCK_SKEW
+
+
+def _items(data: dict) -> list[dict]:
+    items = data.get("items") or data.get("data") or []
+    return [it for it in items if isinstance(it, dict)]
+
+
 class YooKassaMcpGateway:
+    # Пауза перед повтором и перед второй сверкой (список в ЮKassa может обновиться не сразу).
+    retry_delay = 1.0
+
     def __init__(
         self,
         url: str,
@@ -215,7 +249,7 @@ class YooKassaMcpGateway:
             error = str(exc)
             # Сеть могла смениться (другой IP у интерфейса) — следующий вызов создаст клиента заново.
             self._clients.pop(merchant.id, None)
-            raise PaymentProviderError("Платёжный сервис временно недоступен, попробуйте позже") from exc
+            raise PaymentOutcomeUnknown("Платёжный сервис временно недоступен, попробуйте позже") from exc
         finally:
             if self._log_operation:
                 ms = int((time.monotonic() - started) * 1000)
@@ -251,24 +285,77 @@ class YooKassaMcpGateway:
             raw=data,
         )
 
+    async def _call_with_retry(self, merchant: MerchantConfig, tool: str, args: dict) -> dict:
+        """Один повтор при неизвестном исходе. Только для операций, где деньги двигает сам гость."""
+        try:
+            return await self._call(merchant, tool, args)
+        except PaymentOutcomeUnknown:
+            log.warning("MCP %s: нет ответа, повторяю один раз", tool)
+            await asyncio.sleep(self.retry_delay)
+            return await self._call(merchant, tool, args)
+
+    async def _find(self, merchant: MerchantConfig, tool: str, filters: dict, match: Callable[[dict], bool]):
+        """Ищет операцию с неизвестным исходом в списке ЮKassa. Две попытки: список обновляется не сразу."""
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(self.retry_delay)
+            try:
+                data = await self._call(merchant, tool, filters)
+            except PaymentProviderError:
+                log.exception("MCP %s: сверка не удалась", tool)
+                continue
+            found = [it for it in _items(data) if match(it)]
+            if found:
+                return found[-1]
+        return None
+
     async def create_payment(
         self, merchant, *, total, description, receipt, save_payment_method=None, payment_method_id=None
     ) -> PaymentInfo:
-        data = await self._call(
-            merchant,
-            "create_payment",
-            {
-                "amount": amount(total),
-                "description": description[:128],
-                "receipt": receipt,
-                "save_payment_method": save_payment_method,
-                "payment_method_id": payment_method_id,
-            },
-        )
-        return self._payment(data)
+        args = {
+            "amount": amount(total),
+            "description": description[:128],
+            "receipt": receipt,
+            "save_payment_method": save_payment_method,
+            "payment_method_id": payment_method_id,
+        }
+        if not payment_method_id:
+            return self._payment(await self._call_with_retry(merchant, "create_payment", args))
+        # Автоплатёж списывает деньги без участия гостя: повтор мог бы списать дважды.
+        started = now()
+        try:
+            return self._payment(await self._call(merchant, "create_payment", args))
+        except PaymentOutcomeUnknown:
+            want = args["amount"]["value"]
+
+            def match(it: dict) -> bool:
+                return (
+                    _amount_of(it)["value"] == want
+                    and _created_since(it, started)
+                    and (
+                        _get(it, "payment_method_id", "payment_method.id") == payment_method_id
+                        or it.get("description") == args["description"]
+                    )
+                )
+
+            found = await self._find(
+                merchant,
+                "get_payments",
+                {
+                    "created_at_gte": iso(started - CLOCK_SKEW),
+                    "limit": 100,
+                },
+                match,
+            )
+            if found is None:
+                raise PaymentOutcomeUnknown(
+                    "ЮKassa не ответила вовремя, списание не подтверждено. Повторно не списываем, сотрудник проверит"
+                ) from None
+            log.warning("MCP create_payment: ответа не было, автоплатёж найден в списке: %s", found.get("id"))
+            return self._payment(found)
 
     async def create_invoice(self, merchant, *, total, description, cart, expires_at, receipt) -> InvoiceInfo:
-        data = await self._call(
+        data = await self._call_with_retry(
             merchant,
             "create_invoice",
             {
@@ -288,16 +375,44 @@ class YooKassaMcpGateway:
         return self._invoice(await self._call(merchant, "get_invoice", {"id": invoice_id}))
 
     async def create_refund(self, merchant, *, payment_id, total, description, receipt) -> RefundInfo:
-        data = await self._call(
-            merchant,
-            "create_refund",
-            {
-                "payment_id": payment_id,
-                "amount": amount(total),
-                "description": description[:250],
-                "receipt": receipt,
-            },
-        )
+        args = {
+            "payment_id": payment_id,
+            "amount": amount(total),
+            "description": description[:250],
+            "receipt": receipt,
+        }
+        started = now()
+        try:
+            return self._refund(await self._call(merchant, "create_refund", args), payment_id)
+        except PaymentOutcomeUnknown:
+            want = args["amount"]["value"]
+
+            def match(it: dict) -> bool:
+                return (
+                    str(it.get("payment_id")) == payment_id
+                    and _amount_of(it)["value"] == want
+                    and _created_since(it, started)
+                )
+
+            found = await self._find(
+                merchant,
+                "get_refunds",
+                {
+                    "payment_id": payment_id,
+                    "created_at_gte": iso(started - CLOCK_SKEW),
+                    "limit": 100,
+                },
+                match,
+            )
+            if found is None:
+                raise PaymentOutcomeUnknown(
+                    "ЮKassa не ответила вовремя, возврат не подтверждён. Повторно не возвращаем, сотрудник проверит"
+                ) from None
+            log.warning("MCP create_refund: ответа не было, возврат найден в списке: %s", found.get("id"))
+            return self._refund(found, payment_id)
+
+    @staticmethod
+    def _refund(data: dict, payment_id: str) -> RefundInfo:
         return RefundInfo(
             id=str(data.get("id")),
             payment_id=str(data.get("payment_id", payment_id)),
