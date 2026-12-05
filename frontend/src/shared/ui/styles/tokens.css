@@ -161,12 +161,12 @@
   --k-font-display: "dsHeading", "dsHeading Fallback", system-ui, sans-serif;
   --k-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --k-text-xs: 11px;
-  --k-text-sm: 13px;
-  --k-text-md: 15px;
-  --k-text-lg: 17px;
-  --k-text-xl: 24px;
-  --k-text-2xl: 36px;
+  --k-text-xs: 0.6875rem;
+  --k-text-sm: 0.8125rem;
+  --k-text-md: 0.9375rem;
+  --k-text-lg: 1.0625rem;
+  --k-text-xl: 1.5rem;
+  --k-text-2xl: 2.25rem;
 
   --k-leading-tight: 1.12;
   --k-leading-snug: 1.3;

@@ -6,7 +6,7 @@ export function NotFoundPage() {
   const navigate = useNavigate();
 
   return (
-    <Page width="reading">
+    <Page>
       <h1 className="text-2xl font-semibold text-ink">Страница не найдена</h1>
       <p className="mt-2 text-sm text-secondary">
         Возможно, ссылка устарела. Вернитесь на главную и начните заново.

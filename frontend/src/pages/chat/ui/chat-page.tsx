@@ -19,7 +19,7 @@ export function ChatPage() {
   }, [merchant?.widget.primary_color]);
 
   return (
-    <Page width="reading">
+    <Page>
       <nav
         aria-label="Навигация чата"
         className="mb-4 flex flex-wrap items-center justify-between gap-2"
