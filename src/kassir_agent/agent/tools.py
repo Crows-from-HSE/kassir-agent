@@ -362,12 +362,10 @@ class ToolExecutor:
         return {"confirmation_shown": True, "refund": conf["total"]["value"], "warnings": conf["warnings"]}
 
     async def _t_call_human(self, turn: Turn, reason: str) -> dict:
-        chat = self.c.store.get("chats", turn.chat["id"])
-        chat["escalated"] = {"reason": reason[:300]}
-        self.c.store.put("chats", chat)
-        log.warning("escalation chat=%s merchant=%s: %s", chat["id"], turn.merchant.id, reason)
+        _, created = self.c.escalate(turn.chat, reason, "agent")
         return {
             "escalated": True,
+            "already_open": not created,
             "contact": turn.merchant.agent.escalation_contact,
-            "note": "Скажи гостю, что передал вопрос сотруднику и с ним свяжутся.",
+            "note": "Скажи гостю, что вопрос передан сотруднику и ответ появится в этом чате.",
         }

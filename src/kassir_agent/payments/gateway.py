@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -462,3 +463,46 @@ class FakeGateway:
 
 def link_expiry(merchant: MerchantConfig) -> datetime:
     return now() + timedelta(minutes=merchant.yookassa.link_ttl_minutes)
+
+
+_LOGGED_METHODS = ("create_payment", "create_invoice", "get_payment", "get_invoice", "create_refund", "get_receipts")
+
+
+def _plain(value: Any) -> Any:
+    """Делает значение пригодным для JSON: dataclass → dict, Decimal и даты → строка."""
+    if hasattr(value, "__dataclass_fields__"):
+        value = {k: v for k, v in asdict(value).items() if k != "raw"}
+    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+
+
+class LoggingGateway:
+    """Пишет каждый вызов шлюза в журнал операций. Для шлюзов без своего журнала (FakeGateway)."""
+
+    def __init__(self, inner: Any, log_operation: OperationLogger):
+        self._inner = inner
+        self._log_operation = log_operation
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._inner, name)
+        if name not in _LOGGED_METHODS:
+            return target
+
+        async def wrapper(merchant: MerchantConfig, *args: Any, **kwargs: Any) -> Any:
+            started = time.monotonic()
+            call_args = _plain({"args": list(args), **kwargs} if args else kwargs)
+            try:
+                result = await target(merchant, *args, **kwargs)
+            except PaymentProviderError as exc:
+                await self._log_operation(merchant.id, name, call_args, None, str(exc), _ms(started))
+                raise
+            plain = _plain(result)
+            await self._log_operation(
+                merchant.id, name, call_args, plain if isinstance(plain, dict) else {"items": plain}, None, _ms(started)
+            )
+            return result
+
+        return wrapper
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from kassir_agent.errors import ApiError
+from kassir_agent.merchants import MerchantConfig
 from kassir_agent.service import Concierge
 
 router = APIRouter()
@@ -62,6 +67,14 @@ class ConfirmationDecision(BaseModel):
 
 class CancelOrderRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=500)
+
+
+class EscalateRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class StaffMessageRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
 
 
 @router.get("/health")
@@ -134,6 +147,12 @@ def reset_chat(chat_id: str, guest: Guest, svc: Svc) -> dict:
     return {"messages": svc.reset_chat(guest, chat_id), "has_more": False}
 
 
+@router.post("/chats/{chat_id}/escalate")
+async def escalate_chat(chat_id: str, guest: Guest, svc: Svc, body: EscalateRequest | None = None) -> dict:
+    messages = await svc.escalate_from_guest(guest, chat_id, body.reason if body else None)
+    return {"messages": messages, "has_more": False}
+
+
 @router.get("/confirmations/{confirmation_id}")
 def get_confirmation(confirmation_id: str, guest: Guest, svc: Svc) -> dict:
     return svc.get_confirmation(guest, confirmation_id)
@@ -188,3 +207,70 @@ async def cancel_order(order_id: str, guest: Guest, svc: Svc, body: CancelOrderR
 @router.get("/payments/{payment_id}")
 async def get_payment(payment_id: str, guest: Guest, svc: Svc) -> dict:
     return await svc.get_payment(guest, payment_id)
+
+
+# ------------------------------------------------------------------ сотрудник продавца
+
+
+def staff_merchant(
+    merchant_id: str, request: Request, authorization: Annotated[str | None, Header()] = None
+) -> MerchantConfig:
+    token = authorization[7:].strip() if authorization and authorization.lower().startswith("bearer ") else None
+    return concierge(request).staff_check(merchant_id, token)
+
+
+Staff = Annotated[MerchantConfig, Depends(staff_merchant)]
+
+
+@router.get("/staff/merchants/{merchant_id}/operations")
+def list_operations(
+    merchant: Staff,
+    svc: Svc,
+    since: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    format: Literal["json", "csv"] = "json",
+):
+    items = svc.operations(merchant, since, limit)
+    if format == "json":
+        return {"items": items}
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["created_at", "tool", "status", "duration_ms", "args", "result", "error"])
+    for op in items:
+        writer.writerow(
+            [
+                op["created_at"],
+                op["tool"],
+                op["status"],
+                op["duration_ms"],
+                json.dumps(op["args"], ensure_ascii=False),
+                json.dumps(op["result"], ensure_ascii=False) if op["result"] is not None else "",
+                op["error"] or "",
+            ]
+        )
+    return PlainTextResponse(
+        buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="operations-{merchant.id}.csv"'},
+    )
+
+
+@router.get("/staff/merchants/{merchant_id}/escalations")
+def list_escalations(merchant: Staff, svc: Svc, status: Literal["open", "resolved", "all"] = "open") -> dict:
+    return {"items": svc.list_escalations(merchant, status)}
+
+
+@router.get("/staff/merchants/{merchant_id}/chats/{chat_id}")
+def get_staff_chat(chat_id: str, merchant: Staff, svc: Svc) -> dict:
+    chat = svc.staff_chat(merchant, chat_id)
+    return {"chat": svc.chat_view(chat), "messages": svc.store.last_messages(chat_id, 50)}
+
+
+@router.post("/staff/merchants/{merchant_id}/chats/{chat_id}/messages", status_code=201)
+def reply_as_staff(chat_id: str, body: StaffMessageRequest, merchant: Staff, svc: Svc) -> dict:
+    return svc.staff_reply(merchant, chat_id, body.text)
+
+
+@router.post("/staff/merchants/{merchant_id}/escalations/{chat_id}/resolve")
+def resolve_escalation(chat_id: str, merchant: Staff, svc: Svc) -> dict:
+    return svc.resolve_escalation(merchant, chat_id)

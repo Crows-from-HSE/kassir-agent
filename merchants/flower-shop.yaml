@@ -36,3 +36,7 @@ agent:
     - Уточни повод, бюджет, адрес и время доставки.
     - Предлагай 2–3 варианта, не больше.
   escalation_contact: флорист магазина
+
+staff:
+  token_env: STAFF_TOKEN_FLOWER_SHOP
+  # webhook_url: https://example.com/hooks/escalation   # уведомление сотруднику, POST JSON

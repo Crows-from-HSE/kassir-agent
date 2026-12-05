@@ -38,3 +38,7 @@ agent:
     - Уточни возраст ученика и что ему интересно.
     - Сначала предлагай бесплатный пробный урок.
   escalation_contact: администратор школы
+
+staff:
+  token_env: STAFF_TOKEN_MASTERSAM
+  # webhook_url: https://example.com/hooks/escalation   # уведомление сотруднику, POST JSON

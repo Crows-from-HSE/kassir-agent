@@ -87,6 +87,10 @@ tags:
     description: Сбор денег с компании за один заказ. Управляет организатор — гость, который создал заказ.
   - name: Разделение оплаты — участник
     description: Страница сбора по ссылке. Без регистрации и токена — доступ по `public_token` из ссылки.
+  - name: Сотрудник продавца
+    description: |
+      Эскалации из чатов и журнал операций ЮKassa. Токен — свой у каждого продавца,
+      имя переменной окружения задаётся в конфиге продавца (`staff.token_env`). Продавец видит только свои данные.
 security:
   - guestToken: []
 
@@ -985,12 +989,193 @@ paths:
         "502":
           $ref: "#/components/responses/PaymentProviderError"
 
+  /chats/{chat_id}/escalate:
+    parameters:
+      - $ref: "#/components/parameters/ChatId"
+    post:
+      tags: [Чат]
+      operationId: escalateChat
+      summary: Позвать человека
+      description: |
+        Кнопка «Позвать человека» в виджете. Чат помечается для сотрудника продавца, сотрудник получает уведомление,
+        его ответ появится в этом же чате (`author: staff`). Повторное нажатие не создаёт новую эскалацию.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EscalateRequest"
+      responses:
+        "200":
+          description: Сообщение агента о том, что вопрос передан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/operations:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Сотрудник продавца]
+      operationId: listOperations
+      summary: Журнал операций ЮKassa
+      description: |
+        Все вызовы MCP ЮKassa по продавцу, новые первыми: инструмент, аргументы, результат или ошибка, длительность.
+        Почта и телефон покупателя замаскированы. `format=csv` — выгрузка для таблицы.
+      security:
+        - staffToken: []
+      parameters:
+        - name: since
+          in: query
+          description: Только операции не раньше этого момента.
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, csv]
+            default: json
+      responses:
+        "200":
+          description: Операции
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperationList"
+            text/csv:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/escalations:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+    get:
+      tags: [Сотрудник продавца]
+      operationId: listEscalations
+      summary: Чаты, где позвали человека
+      security:
+        - staffToken: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, resolved, all]
+            default: open
+      responses:
+        "200":
+          description: Эскалации, новые первыми
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EscalationList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/chats/{chat_id}:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/ChatId"
+    get:
+      tags: [Сотрудник продавца]
+      operationId: getStaffChat
+      summary: Переписка гостя с агентом
+      security:
+        - staffToken: []
+      responses:
+        "200":
+          description: Чат и последние сообщения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatWithMessages"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/chats/{chat_id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/ChatId"
+    post:
+      tags: [Сотрудник продавца]
+      operationId: replyAsStaff
+      summary: Ответить гостю
+      description: "Сообщение появится в чате гостя с `author: staff`. Агент увидит его в истории и продолжит с учётом ответа."
+      security:
+        - staffToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StaffMessageRequest"
+      responses:
+        "201":
+          description: Отправленное сообщение
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /staff/merchants/{merchant_id}/escalations/{chat_id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/MerchantId"
+      - $ref: "#/components/parameters/ChatId"
+    post:
+      tags: [Сотрудник продавца]
+      operationId: resolveEscalation
+      summary: Закрыть эскалацию
+      security:
+        - staffToken: []
+      responses:
+        "200":
+          description: Эскалация закрыта
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Escalation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     guestToken:
       type: http
       scheme: bearer
       description: "`access_token` из `POST /auth/guest`. Действует 30 дней."
+    staffToken:
+      type: http
+      scheme: bearer
+      description: Токен сотрудника продавца из переменной окружения, имя которой задано в `staff.token_env` конфига продавца.
 
   parameters:
     MerchantId:
@@ -1443,6 +1628,10 @@ components:
         role:
           type: string
           enum: [guest, agent]
+        author:
+          type: string
+          enum: [staff]
+          description: "`staff` — ответил сотрудник продавца, а не ИИ. У остальных сообщений поля нет."
         created_at:
           type: string
           format: date-time
@@ -2210,6 +2399,108 @@ components:
           maxLength: 50
           description: Имя плательщика. Обязательно, если у доли нет имени.
           example: Олег
+
+    EscalateRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 300
+          example: Хочу обсудить праздничный ужин с администратором
+
+    Escalation:
+      type: object
+      required: [chat_id, merchant_id, status, reason, created_at, guest]
+      properties:
+        chat_id:
+          type: string
+        merchant_id:
+          type: string
+        status:
+          type: string
+          enum: [open, resolved]
+        reason:
+          type: string
+        source:
+          type: string
+          enum: [guest, agent]
+          description: "`guest` — нажата кнопка, `agent` — агент сам позвал человека."
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+        last_message_preview:
+          type: string
+        guest:
+          type: object
+          required: [id]
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+            phone:
+              type: string
+            email:
+              type: string
+            room:
+              type: string
+
+    EscalationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Escalation"
+
+    StaffMessageRequest:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    Operation:
+      type: object
+      required: [created_at, tool, status, duration_ms, args]
+      properties:
+        created_at:
+          type: string
+          format: date-time
+        tool:
+          type: string
+          example: create_invoice
+        status:
+          type: string
+          enum: [ok, error]
+        duration_ms:
+          type: integer
+        args:
+          type: object
+          additionalProperties: true
+          description: Аргументы вызова MCP, почта и телефон замаскированы.
+        result:
+          type: object
+          nullable: true
+          additionalProperties: true
+        error:
+          type: string
+          nullable: true
+
+    OperationList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Operation"
 
     Error:
       type: object

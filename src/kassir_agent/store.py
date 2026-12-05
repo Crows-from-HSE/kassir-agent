@@ -198,12 +198,15 @@ class Store:
                 ),
             )
 
-    def operations(self, merchant_id: str | None = None, limit: int = 100) -> list[dict]:
-        sql = "SELECT created_at, merchant_id, tool, args, result, error, duration_ms FROM operations"
-        params: tuple = ()
+    def operations(self, merchant_id: str | None = None, limit: int = 100, since: str | None = None) -> list[dict]:
+        sql = "SELECT created_at, merchant_id, tool, args, result, error, duration_ms FROM operations WHERE 1=1"
+        params: list = []
         if merchant_id:
-            sql += " WHERE merchant_id = ?"
-            params = (merchant_id,)
+            sql += " AND merchant_id = ?"
+            params.append(merchant_id)
+        if since:
+            sql += " AND created_at >= ?"
+            params.append(since)
         sql += " ORDER BY seq DESC LIMIT ?"
         with self._lock:
             rows = self._db.execute(sql, (*params, limit)).fetchall()

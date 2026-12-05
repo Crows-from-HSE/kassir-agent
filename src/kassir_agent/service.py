@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import logging
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+
+import httpx
 
 from kassir_agent.catalog import CatalogError, CatalogFactory
 from kassir_agent.errors import ApiError, bad_request, conflict, not_found
@@ -59,6 +62,7 @@ class Concierge:
         self.agent = None  # подставляется в app.py, чтобы не было циклического импорта
         self._chat_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._order_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._background: set[asyncio.Task] = set()
 
     # ------------------------------------------------------------------ гости
 
@@ -174,7 +178,9 @@ class Concierge:
             blocks.append(self.options_block(chat, [{"label": q} for q in merchant.widget.quick_replies]))
         return self.add_message(chat, "agent", merchant.widget.greeting, blocks)
 
-    def add_message(self, chat: dict, role: str, text: str | None, blocks: list[dict] | None = None) -> dict:
+    def add_message(
+        self, chat: dict, role: str, text: str | None, blocks: list[dict] | None = None, author: str | None = None
+    ) -> dict:
         message = {
             "id": new_id("msg", 10),
             "chat_id": chat["id"],
@@ -182,6 +188,8 @@ class Concierge:
             "created_at": iso(now()),
             "blocks": blocks or [],
         }
+        if author:
+            message["author"] = author
         if text:
             message["text"] = text
         self.store.add_message(message)
@@ -988,6 +996,131 @@ class Concierge:
         self._touch(order, refunded_amount=amount(refunded))
         return refund
 
+    # ------------------------------------------------------- эскалация и сотрудник
+
+    def escalate(self, chat: dict, reason: str, source: str) -> tuple[dict, bool]:
+        """Помечает чат для сотрудника. Повторный вызов при открытой эскалации ничего не создаёт."""
+        fresh = self.store.get("chats", chat["id"]) or chat
+        current = fresh.get("escalation")
+        if current and current["status"] == "open":
+            return current, False
+        escalation = {
+            "status": "open",
+            "reason": (reason or "Гость попросил позвать человека")[:300],
+            "source": source,
+            "created_at": iso(now()),
+        }
+        fresh["escalation"] = escalation
+        self.store.put("chats", fresh)
+        chat["escalation"] = escalation
+        self._remember(fresh, f"[система] Чат передан сотруднику продавца: {escalation['reason']}")
+        merchant = self.merchant(fresh["merchant_id"])
+        log.warning("escalation chat=%s merchant=%s: %s", fresh["id"], merchant.id, escalation["reason"])
+        if merchant.staff.webhook_url:
+            task = asyncio.get_running_loop().create_task(self._notify_staff(merchant, fresh))
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+        return escalation, True
+
+    async def escalate_from_guest(self, guest: dict, chat_id: str, reason: str | None) -> list[dict]:
+        chat = self.chat_for(guest, chat_id)
+        merchant = self.merchant(chat["merchant_id"])
+        _, created = self.escalate(chat, reason or "", "guest")
+        text = (
+            f"Передаю ваш вопрос: {merchant.agent.escalation_contact}. Ответ появится здесь, в этом чате."
+            if created
+            else f"Вопрос уже передан: {merchant.agent.escalation_contact}. Ответ появится здесь, в этом чате."
+        )
+        return [self.add_message(chat, "agent", text)]
+
+    async def _notify_staff(self, merchant: MerchantConfig, chat: dict) -> None:
+        payload = self.escalation_view(chat) | {
+            "messages": [
+                {"role": m["role"], "text": m.get("text", ""), "created_at": m["created_at"]}
+                for m in self.store.last_messages(chat["id"], 10)
+            ],
+            "staff_chat_url": f"{self.settings.public_base_url.rstrip('/')}/api/v1/staff/merchants/"
+            f"{merchant.id}/chats/{chat['id']}",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.post(merchant.staff.webhook_url, json=payload)
+            log.info("escalation webhook %s -> %s", merchant.id, response.status_code)
+        except httpx.HTTPError as exc:
+            log.warning("escalation webhook %s failed: %r", merchant.id, exc)
+
+    def escalation_view(self, chat: dict) -> dict:
+        escalation = chat["escalation"]
+        guest = self.store.get("guests", chat["guest_id"]) or {"id": chat["guest_id"]}
+        view = {
+            "chat_id": chat["id"],
+            "merchant_id": chat["merchant_id"],
+            "status": escalation["status"],
+            "reason": escalation["reason"],
+            "created_at": escalation["created_at"],
+            "guest": {k: guest[k] for k in ("id", "name", "phone", "email", "room") if guest.get(k)},
+        }
+        for key in ("source", "resolved_at"):
+            if escalation.get(key):
+                view[key] = escalation[key]
+        if chat.get("last_message_preview"):
+            view["last_message_preview"] = chat["last_message_preview"]
+        return view
+
+    def staff_check(self, merchant_id: str, token: str | None) -> MerchantConfig:
+        merchant = self.merchant(merchant_id)
+        expected = self.settings.secret(merchant.staff.token_env) if merchant.staff.token_env else ""
+        if not expected or not token or not hmac.compare_digest(expected, token):
+            raise ApiError(401, "unauthorized", "Нужен токен сотрудника этого продавца")
+        return merchant
+
+    def staff_chat(self, merchant: MerchantConfig, chat_id: str) -> dict:
+        chat = self.store.get("chats", chat_id)
+        if not chat or chat["merchant_id"] != merchant.id:
+            raise not_found("Чат не найден")
+        return chat
+
+    def list_escalations(self, merchant: MerchantConfig, status: str) -> list[dict]:
+        chats = self.store.find("chats", "merchant_id = ?", (merchant.id,), "last_message_at DESC")
+        items = [
+            self.escalation_view(c)
+            for c in chats
+            if c.get("escalation") and (status == "all" or c["escalation"]["status"] == status)
+        ]
+        return sorted(items, key=lambda e: e["created_at"], reverse=True)
+
+    def staff_reply(self, merchant: MerchantConfig, chat_id: str, text: str) -> dict:
+        chat = self.staff_chat(merchant, chat_id)
+        message = self.add_message(chat, "agent", text, author="staff")
+        self._remember(chat, f"[система] Сотрудник продавца ответил гостю: {text[:500]}")
+        return message
+
+    def resolve_escalation(self, merchant: MerchantConfig, chat_id: str) -> dict:
+        chat = self.staff_chat(merchant, chat_id)
+        if not chat.get("escalation"):
+            raise not_found("В этом чате человека не звали")
+        if chat["escalation"]["status"] == "open":
+            chat["escalation"] |= {"status": "resolved", "resolved_at": iso(now())}
+            self.store.put("chats", chat)
+            self._remember(chat, "[система] Сотрудник закрыл обращение, дальше гостю помогаешь ты.")
+        return self.escalation_view(chat)
+
+    def operations(self, merchant: MerchantConfig, since: str | None, limit: int) -> list[dict]:
+        items = []
+        for op in self.store.operations(merchant.id, limit=limit, since=since):
+            items.append(
+                {
+                    "created_at": op["created_at"],
+                    "tool": op["tool"],
+                    "status": "error" if op["error"] else "ok",
+                    "duration_ms": op["duration_ms"],
+                    "args": mask_pii(op["args"]),
+                    "result": mask_pii(op["result"]) if op["result"] is not None else None,
+                    "error": op["error"],
+                }
+            )
+        return items
+
     # ------------------------------------------------------------ для агента
 
     def _remember(self, chat: dict, note: str) -> None:
@@ -1061,3 +1194,32 @@ def _status_word(status: str) -> str:
         "canceled": "отменён",
         "collecting": "оплачивается вскладчину",
     }.get(status, status)
+
+
+def _mask_email(value: str) -> str:
+    name, _, domain = value.partition("@")
+    return (name[:1] + "***@" + domain) if domain else "***"
+
+
+def _mask_phone(value: str) -> str:
+    digits = "".join(ch for ch in value if ch.isdigit())
+    return digits[:1] + "***" + digits[-2:] if len(digits) > 4 else "***"
+
+
+def mask_pii(value: Any) -> Any:
+    """Маскирует почту, телефон и ФИО покупателя в журнале операций."""
+    if isinstance(value, dict):
+        masked = {}
+        for key, item in value.items():
+            if key == "email" and isinstance(item, str):
+                masked[key] = _mask_email(item)
+            elif key == "phone" and isinstance(item, str):
+                masked[key] = _mask_phone(item)
+            elif key == "full_name" and isinstance(item, str):
+                masked[key] = item[:1] + "***"
+            else:
+                masked[key] = mask_pii(item)
+        return masked
+    if isinstance(value, list):
+        return [mask_pii(v) for v in value]
+    return value
