@@ -1,6 +1,6 @@
 # Проверки кода. В защите master обязательна одна проверка — `ci-ok`:
 # она зелёная, только если все остальные джобы прошли или пропущены.
-# Python- и Docker-джобы включаются сами, когда в репо появятся pyproject.toml / Dockerfile.
+# Python-, Docker- и Frontend-джобы включаются сами по наличию файлов в репо.
 name: CI
 
 on:
@@ -24,6 +24,7 @@ jobs:
     outputs:
       python: ${{ steps.files.outputs.python }}
       docker: ${{ steps.files.outputs.docker }}
+      frontend: ${{ steps.files.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +36,7 @@ jobs:
           {
             echo "python=$(has pyproject.toml)"
             echo "docker=$(has Dockerfile)"
+            echo "frontend=$(has frontend/package.json)"
           } | tee -a "$GITHUB_OUTPUT"
 
   secrets:
@@ -91,6 +93,27 @@ jobs:
           fi
           exit "$code"
 
+  frontend:
+    name: frontend
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Зависимости
+        run: bun install --frozen-lockfile
+      - name: Проверка и сборка фронтенда
+        run: bun run ci
+
   docker:
     name: docker
     needs: detect
@@ -107,7 +130,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [detect, secrets, python, docker]
+    needs: [detect, secrets, python, frontend, docker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

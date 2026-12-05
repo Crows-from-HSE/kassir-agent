@@ -1,0 +1,40 @@
+[fmt]
+printWidth = 100
+semi = true
+singleQuote = false
+
+[test]
+preload = ["./tests/setup.ts"]
+coverageSkipTestFiles = true
+
+# `bun lint` появится в Bun 1.5+; секция [lint] уже в его формате.
+# Сегодня тот же профиль «medium» исполняет oxlint (см. .oxlintrc.json).
+#
+# Важно: правила react / react-hooks / jsx-a11y / jsx-key Bun включает сам,
+# если в package.json есть react, — дублировать их здесь не нужно.
+[lint]
+ignorePatterns = [
+  "dist/",
+  "coverage/",
+  "src/shared/api/schema.d.ts",
+  "docs/",
+]
+
+[lint.categories]
+correctness = "error"
+suspicious = "warn"
+perf = "warn"
+style = "off"
+pedantic = "off"
+restriction = "off"
+nursery = "off"
+
+[lint.rules]
+"no-console" = "warn"
+"eqeqeq" = "error"
+"prefer-const" = "warn"
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-non-null-assertion" = "warn"
+"unicorn/prefer-node-protocol" = "error"
+# Побочные импорты CSS — норма для Vite.
+"import/no-unassigned-import" = "off"
