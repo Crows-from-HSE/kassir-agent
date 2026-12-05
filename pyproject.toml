@@ -34,6 +34,8 @@ packages = ["src/kassir_agent"]
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+# Демо-стенд Catalog API — отдельный проект со своими зависимостями и стилем, наш линтер его не проверяет.
+extend-exclude = ["kassir-demo-api"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC"]
