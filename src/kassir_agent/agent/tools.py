@@ -212,6 +212,11 @@ TOOLS: list[dict] = [
     ),
     _fn("my_orders", "Заказы этого гостя у продавца: номер, статус, суммы.", {}),
     _fn(
+        "my_spending",
+        "Сколько гость потратил у этого продавца: итог и разбивка по заказам (оплачено минус возвраты).",
+        {},
+    ),
+    _fn(
         "check_payment",
         "Проверить оплату заказа гостя в ЮKassa прямо сейчас.",
         {"order_id": {"type": "string"}},
@@ -515,3 +520,6 @@ class ToolExecutor:
         conf = await self.c.splits.request_cancel(turn.guest, split["id"], turn.chat)
         turn.blocks.append({"type": "confirmation", "confirmation": self.c.confirmation_view(conf)})
         return {"confirmation_shown": True, "refund": conf["total"]["value"], "warnings": conf["warnings"]}
+
+    async def _t_my_spending(self, turn: Turn) -> dict:
+        return self.c.spending(turn.guest, turn.merchant.id)
