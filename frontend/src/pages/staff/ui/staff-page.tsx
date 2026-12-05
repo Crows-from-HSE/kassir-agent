@@ -403,7 +403,9 @@ function OperationsTab({ merchantId, token }: { merchantId: string; token: strin
   const download = async (): Promise<void> => {
     try {
       const csv = await fetchStaffOperationsCsv(api, merchantId);
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      // BOM нужен, иначе Excel на Windows открывает кириллицу в UTF-8 как «кракозябры».
+      // Бэкенд отдаёт CSV без BOM, поэтому добавляем один раз здесь.
+      const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;

@@ -53,6 +53,9 @@ export function useStaffChatQuery(merchantId: string, chatId: string | null, tok
   return useQuery({
     queryKey: staffKeys.chat(merchantId, chatId ?? ""),
     enabled: canRequest(merchantId, token) && Boolean(chatId),
+    // Гость может писать, пока сотрудник смотрит переписку: без опроса
+    // новые сообщения видно только после перезагрузки страницы.
+    refetchInterval: 5_000,
     queryFn: () =>
       api.request((client) =>
         client.GET("/staff/merchants/{merchant_id}/chats/{chat_id}", {

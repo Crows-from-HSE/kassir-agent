@@ -90,31 +90,67 @@ describe("Брендинг и лицензии", () => {
     expect(problems.map(rel)).toEqual([]);
   });
 
-  test("шрифтовые файлы лежат только вместе с лицензией", () => {
-    const fonts = walk(join(ROOT, "public", "fonts")).filter((path) =>
-      FONT_EXTENSIONS.has(path.slice(path.lastIndexOf("."))),
-    );
+  const fontDirs = [join(ROOT, "public", "fonts"), join(ROOT, "src", "shared", "ui", "fonts")];
 
-    // Ни одного бандла — это и есть дефолтное состояние проекта.
-    if (fonts.length === 0) {
-      expect(fonts).toEqual([]);
-      return;
+  test("шрифтовые файлы лежат только вместе с лицензией", () => {
+    const problems: string[] = [];
+
+    for (const dir of fontDirs) {
+      const files = walk(dir);
+      const fonts = files.filter((path) => FONT_EXTENSIONS.has(path.slice(path.lastIndexOf("."))));
+      if (fonts.length === 0) continue;
+
+      const hasLicense = files.some((path) => LICENSE_PATTERN.test(rel(path)));
+      if (!hasLicense) problems.push(`${rel(dir)} — шрифты без файла лицензии (OFL/LICENSE)`);
+
+      for (const font of fonts) {
+        if (font.toLowerCase().includes("tinkoff") || /neue\s*haas/i.test(font)) {
+          problems.push(`${rel(font)} — проприетарный шрифт`);
+        }
+      }
     }
 
-    const hasLicense = walk(join(ROOT, "public", "fonts")).some((path) =>
-      LICENSE_PATTERN.test(rel(path)),
-    );
-    expect(hasLicense, "рядом со шрифтами нет файла лицензии (OFL/LICENSE)").toBe(true);
+    expect(problems).toEqual([]);
   });
 
-  test("типографика собрана на системном стеке, без @font-face", () => {
+  test("типографика не тянет шрифты с чужих доменов", () => {
+    const css = walk(join(ROOT, "src"))
+      .filter((path) => path.endsWith(".css"))
+      .map((path) => ({ path, text: readFileSync(path, "utf8") }))
+      .filter(({ text }) => /@font-face/.test(text));
+
+    const problems: string[] = [];
+
+    for (const { path, text } of css) {
+      // Внешние источники шрифтов запрещены: IP гостя не уходит третьим лицам.
+      const external = text.match(/url\(\s*["']?https?:\/\/[^)]+/g) ?? [];
+      for (const url of external) problems.push(`${rel(path)} — внешний шрифт ${url}`);
+
+      // Файл обязан лежать в репозитории, рядом — лицензия (проверка выше).
+      const local = text.match(/url\(\s*["']?(\.\.?\/[^)"']+\.woff2)/g) ?? [];
+      if (local.length === 0) problems.push(`${rel(path)} — @font-face без локального .woff2`);
+
+      // Без `unicode-range` браузер качает все подмножества сразу.
+      if (!/unicode-range:/.test(text)) problems.push(`${rel(path)} — нет unicode-range`);
+      // `block`/`optional` дают невидимый текст или подмену после загрузки.
+      if (!/font-display:\s*swap/.test(text))
+        problems.push(`${rel(path)} — нет font-display: swap`);
+    }
+
+    expect(problems).toEqual([]);
+  });
+
+  test("в токенах типографика начинается с локального Inter и имеет fallback", () => {
     const tokens = readFileSync(join(ROOT, "src/shared/ui/styles/tokens.css"), "utf8");
-    expect(tokens).toMatch(/--k-font-sans:\s*system-ui/);
+    expect(tokens).toMatch(/--k-font-sans:\s*"Inter",\s*system-ui/);
     expect(tokens).toContain("--k-font-mono:");
 
-    const withFontFace = walk(join(ROOT, "src"))
-      .filter((path) => path.endsWith(".css"))
-      .filter((path) => /@font-face/.test(readFileSync(path, "utf8")));
-    expect(withFontFace.map(rel)).toEqual([]);
+    // Шрифт подключает только SPA-точка входа: виджет инлайнит CSS в Shadow DOM,
+    // и data-URI шрифта добавили бы ~78 КБ gzip на каждой странице продавца.
+    const entry = readFileSync(join(ROOT, "src/app/entries/web.tsx"), "utf8");
+    expect(entry).toContain('import "@/shared/ui/styles/fonts.css"');
+
+    const shared = readFileSync(join(ROOT, "src/shared/ui/styles/index.css"), "utf8");
+    expect(shared).not.toContain('@import "./fonts.css"');
   });
 });

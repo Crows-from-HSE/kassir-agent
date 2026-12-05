@@ -24,6 +24,13 @@ export default defineConfig({
     cssCodeSplit: false,
     sourcemap: true,
     minify: true,
+    /**
+     * Страховка на будущее: CSS виджета инлайнится в Shadow DOM, поэтому
+     * относительный `assets/*.woff2` на сайте продавца превратился бы в
+     * запрос `<домен продавца>/assets/...` (404). Сейчас шрифта в виджете нет
+     * (системный fallback), но если появится — он уйдёт в CSS как data-URI.
+     */
+    assetsInlineLimit: (filePath: string) => (filePath.endsWith(".woff2") ? true : undefined),
     lib: {
       entry: fileURLToPath(new URL("./src/app/entries/widget.tsx", import.meta.url)),
       name: "KassirWidget",

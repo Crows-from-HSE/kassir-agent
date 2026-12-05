@@ -163,11 +163,13 @@
   --k-shadow-overlay: 0px 8px 28px 0px rgba(0, 0, 0, 0.161);
   --k-shadow-modal: 0px 18px 30px rgba(51, 51, 51, 0.52);
 
-  /* 2.7 Типографика: только системные шрифты — ничего не грузим и не лицензируем.
-     Метрики подобраны под системный стек, поэтому подмены и layout shift нет. */
-  --k-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* 2.7 Типографика: Inter (OFL 1.1) локально + системный fallback.
+     Сторонних проприетарных шрифтов нет; `font-display: swap`, поэтому при
+     медленной сети текст сразу виден системным стеком и не «прыгает» в пустоту. */
+  --k-font-sans:
+    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --k-font-display:
-    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --k-font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   --k-text-xs: 0.6875rem;

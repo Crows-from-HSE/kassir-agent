@@ -148,6 +148,8 @@ const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, "revokeObje
  * Возвращаем адрес вкладки и перехватываем клик.
  */
 const HAPPY_URL = "http://localhost:5173/";
+/** Что страница отдала в `URL.createObjectURL` — проверяем содержимое выгрузки. */
+let createdBlob: Blob | null = null;
 
 beforeEach(() => {
   installFetch();
@@ -155,7 +157,14 @@ beforeEach(() => {
   (window as unknown as { happyDOM?: { setURL?: (url: string) => void } }).happyDOM?.setURL?.(
     HAPPY_URL,
   );
-  Object.defineProperty(URL, "createObjectURL", { value: () => "blob:mock", configurable: true });
+  createdBlob = null;
+  Object.defineProperty(URL, "createObjectURL", {
+    value: (blob: Blob) => {
+      createdBlob = blob;
+      return "blob:mock";
+    },
+    configurable: true,
+  });
   Object.defineProperty(URL, "revokeObjectURL", { value: () => undefined, configurable: true });
 });
 
@@ -297,15 +306,18 @@ describe("StaffPage: эскалации", () => {
   });
 });
 
+/** Бэкенд отдаёт CSV с CRLF и без BOM — см. `staff-page.tsx` (добавляем BOM сами). */
+const CSV_TEXT = "created_at,tool\r\n2026-12-05T17:02:00+03:00,create_invoice\r\n";
+
 describe("StaffPage: журнал операций", () => {
   test("таблица вызовов и выгрузка CSV с format=csv", async () => {
     writeStaffToken("staff-token");
     const calls = stubFetch(({ method, path, url }) => {
       if (method === "GET" && path.endsWith("/operations")) {
         if (url.searchParams.get("format") === "csv") {
-          return new Response("created_at,tool\n2026-12-05T17:02:00+03:00,create_invoice\n", {
+          return new Response(CSV_TEXT, {
             status: 200,
-            headers: { "content-type": "text/csv" },
+            headers: { "content-type": "text/csv; charset=utf-8" },
           });
         }
         return json(OPERATIONS);
@@ -333,6 +345,14 @@ describe("StaffPage: журнал операций", () => {
     }
 
     expect(downloaded).toEqual(["blob:mock"]);
+
+    // Файл для Excel: BOM + ровно то, что отдал бэкенд (с CRLF), без пересборки на клиенте.
+    const blob = createdBlob as Blob | null;
+    expect(blob).toBeTruthy();
+    const text = await blob?.text();
+    expect(text?.startsWith("\uFEFF")).toBe(true);
+    expect(text?.slice(1)).toBe(CSV_TEXT);
+    expect(blob?.type).toBe("text/csv;charset=utf-8");
     const csv = calls.find((call) => call.url.searchParams.get("format") === "csv");
     expect(csv).toBeTruthy();
     expect(csv?.path).toBe("/api/staff/merchants/park-hotel/operations");
