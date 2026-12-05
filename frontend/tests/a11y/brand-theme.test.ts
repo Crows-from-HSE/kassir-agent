@@ -38,7 +38,7 @@ import {
  * `brand-hover` (текст на нём в состоянии наведения) и `brand-soft`.
  */
 const ACCEPTED = [
-  "#ffdd2d", // жёлтый Т-Банка → чернила #333333
+  "#ffdd2d", // ярко-жёлтый бренд → чернила #333333
   "#ffffff", // белый бренд → тёмный текст
   "#000000", // чёрный бренд → светлый текст
   "#ffeb3b", // светло-жёлтый → тёмный текст
@@ -68,7 +68,7 @@ function themeOrThrow(color: string): BrandTheme {
 }
 
 describe("resolveBrandTheme", () => {
-  test("константы яркости совпадают с реальными токенами Т-Банка", () => {
+  test("константы яркости совпадают с реальными токенами палитры", () => {
     const { light, dark } = loadPalettes();
     expect(luminanceOf(light, "--k-palette-white")).toBeCloseTo(LUMINANCE_ON_BRAND_LIGHT, 6);
     expect(luminanceOf(light, "--k-palette-ink")).toBeCloseTo(LUMINANCE_ON_BRAND_DARK, 6);
