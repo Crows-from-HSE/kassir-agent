@@ -114,6 +114,65 @@
     color: var(--k-selection-fg);
   }
 
+  /* ── Скроллбары: трек ВСЕГДА прозрачный ────────────────────────────
+     Тёмный/непрозрачный желоб выглядит как дыра в ленте чата и на любой
+     другой поверхности. Поэтому трек прозрачен везде — в документе и внутри
+     Shadow DOM виджета (`index.css` инлайнится в shadow root).
+     `:host` в списке селекторов уже используется в tokens.css, поэтому
+     правило безопасно и для документа, и для виджета. */
+  *,
+  *::before,
+  *::after,
+  :host,
+  :host * {
+    /* Стандартный синтаксис (Firefox, Chromium 121+): <thumb> <track>. */
+    scrollbar-color: var(--k-border-strong) transparent;
+    scrollbar-width: thin;
+  }
+
+  *::-webkit-scrollbar,
+  :host::-webkit-scrollbar,
+  :host *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background-color: transparent;
+  }
+
+  *::-webkit-scrollbar-track,
+  :host::-webkit-scrollbar-track,
+  :host *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-track-piece,
+  :host::-webkit-scrollbar-track-piece,
+  :host *::-webkit-scrollbar-track-piece,
+  *::-webkit-scrollbar-corner,
+  :host::-webkit-scrollbar-corner,
+  :host *::-webkit-scrollbar-corner {
+    background-color: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb,
+  :host::-webkit-scrollbar-thumb,
+  :host *::-webkit-scrollbar-thumb {
+    background-color: var(--k-border-strong);
+    border-radius: var(--k-radius-pill);
+    /* Прозрачная рамка + content-box = «воздух» по краям ползунка. */
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover,
+  :host::-webkit-scrollbar-thumb:hover,
+  :host *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--k-text-muted);
+  }
+
+  /* Кнопки-стрелки в Chromium на Windows рисуются тёмными — убираем их. */
+  *::-webkit-scrollbar-button,
+  :host::-webkit-scrollbar-button,
+  :host *::-webkit-scrollbar-button {
+    display: none;
+  }
+
   dialog:modal {
     overscroll-behavior: contain;
   }
