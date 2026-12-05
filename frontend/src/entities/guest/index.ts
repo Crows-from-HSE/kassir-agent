@@ -1,4 +1,5 @@
 export { guestKeys } from "./api/query-keys";
+export { useGuestProfileQuery, useUpdateGuestProfileMutation } from "./api/use-guest";
 export {
   createGuestSessionStore,
   GUEST_EXPIRES_KEY,

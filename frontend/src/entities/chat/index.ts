@@ -9,6 +9,9 @@ export {
 export { chatKeys, type ChatMessageCache } from "./api/query-keys";
 export {
   useChatMessagesQuery,
+  useChatQuery,
+  useChatsQuery,
+  useConfirmationQuery,
   useEnsureChat,
   useOpenChatMutation,
   useResetChatMutation,

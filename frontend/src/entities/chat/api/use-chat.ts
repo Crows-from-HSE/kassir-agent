@@ -7,6 +7,61 @@ import { chatKeys } from "./query-keys";
 
 const POLL_INTERVAL_MS = 2500;
 
+/**
+ * Мои чаты. `merchantId` необязателен: без него возвращаются чаты со всеми
+ * продавцами, с ним — только с выбранным.
+ */
+export function useChatsQuery(merchantId?: string) {
+  const api = useApi();
+
+  return useQuery({
+    queryKey: chatKeys.list(merchantId),
+    queryFn: () =>
+      api.request((client) =>
+        client.GET("/chats", {
+          params: {
+            query: {
+              ...(merchantId ? { merchant_id: merchantId } : {}),
+              limit: 30,
+            },
+          },
+        }),
+      ),
+  });
+}
+
+/** Чат без сообщений. Без `chatId` запрос не уходит (`enabled: false`). */
+export function useChatQuery(chatId: string | null) {
+  const api = useApi();
+
+  return useQuery({
+    queryKey: chatKeys.detail(chatId ?? ""),
+    enabled: Boolean(chatId),
+    queryFn: () =>
+      api.request((client) =>
+        client.GET("/chats/{chat_id}", {
+          params: { path: { chat_id: chatId ?? "" } },
+        }),
+      ),
+  });
+}
+
+/** Карточка подтверждения. Без `confirmationId` запрос не уходит. */
+export function useConfirmationQuery(confirmationId: string | null) {
+  const api = useApi();
+
+  return useQuery({
+    queryKey: chatKeys.confirmation(confirmationId ?? ""),
+    enabled: Boolean(confirmationId),
+    queryFn: () =>
+      api.request((client) =>
+        client.GET("/confirmations/{confirmation_id}", {
+          params: { path: { confirmation_id: confirmationId ?? "" } },
+        }),
+      ),
+  });
+}
+
 function useDocumentVisible(): boolean {
   const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden);
 

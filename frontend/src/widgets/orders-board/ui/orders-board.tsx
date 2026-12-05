@@ -13,6 +13,13 @@ import {
   type OrderSummary,
 } from "@/entities/order";
 import { useCreateSplitMutation } from "@/entities/split";
+import {
+  isSubscriptionCancelable,
+  SUBSCRIPTION_STATUS_META,
+  useSubscriptionsQuery,
+  type Subscription,
+} from "@/entities/subscription";
+import { useCancelSubscriptionMutation } from "@/features/cancel-subscription";
 import { useConfirmDecisionMutation } from "@/features/confirm-decision";
 import { openCheckout } from "@/features/open-checkout";
 import { ApiError } from "@/shared/api";
@@ -43,15 +50,20 @@ export function OrdersBoard() {
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("all");
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [splitOrderId, setSplitOrderId] = useState<string | null>(null);
+  const [cancelingSubscriptionId, setCancelingSubscriptionId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "info" | "danger"; text: string } | null>(null);
+  const subscriptionsHeadingId = useId();
 
   const ordersQuery = useOrdersQuery(statusFilter === "all" ? {} : { status: statusFilter });
   const detailQuery = useOrderQuery(selectedOrderId);
+  const subscriptionsQuery = useSubscriptionsQuery();
   const renewLinkMutation = useRenewPaymentLinkMutation();
   const cancelMutation = useCancelOrderMutation();
+  const cancelSubscriptionMutation = useCancelSubscriptionMutation();
   const confirmMutation = useConfirmDecisionMutation();
 
   const orders = ordersQuery.data?.items ?? [];
+  const subscriptions = subscriptionsQuery.data?.items ?? [];
 
   const handlePay = async (orderId: string): Promise<void> => {
     setFeedback(null);
@@ -86,6 +98,26 @@ export function OrdersBoard() {
       });
     } catch (error) {
       setFeedback({ tone: "danger", text: describeError(error) });
+    }
+  };
+
+  const handleCancelSubscription = async (subscription: Subscription): Promise<void> => {
+    if (cancelSubscriptionMutation.isPending) return;
+    setFeedback(null);
+    setCancelingSubscriptionId(subscription.id);
+    try {
+      const updated = await cancelSubscriptionMutation.mutateAsync(subscription.id);
+      setFeedback({
+        tone: "info",
+        text:
+          updated.status === "canceled"
+            ? `Абонемент «${updated.title}» отключён — списаний больше не будет.`
+            : "Абонемент обновлён.",
+      });
+    } catch (error) {
+      setFeedback({ tone: "danger", text: describeError(error) });
+    } finally {
+      setCancelingSubscriptionId(null);
     }
   };
 
@@ -281,6 +313,92 @@ export function OrdersBoard() {
           })}
         </ul>
       )}
+
+      <section aria-labelledby={subscriptionsHeadingId} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id={subscriptionsHeadingId} className="text-base font-semibold text-ink">
+            Абонементы
+          </h2>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="min-h-11"
+            leading={<RefreshCw aria-hidden="true" className="size-4" />}
+            onClick={() => void subscriptionsQuery.refetch()}
+          >
+            Обновить
+          </Button>
+        </div>
+
+        {subscriptionsQuery.isLoading ? (
+          <Card className="p-5 text-sm text-muted">Загружаем абонементы…</Card>
+        ) : subscriptionsQuery.isError ? (
+          <Card className="space-y-3 p-5">
+            <p role="alert" className="text-sm text-danger">
+              {describeError(subscriptionsQuery.error)}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="min-h-11"
+              onClick={() => void subscriptionsQuery.refetch()}
+            >
+              Повторить
+            </Button>
+          </Card>
+        ) : subscriptions.length === 0 ? (
+          <Card className="p-5 text-sm text-secondary">
+            Абонементов пока нет. Оформите его в чате — продления появятся здесь.
+          </Card>
+        ) : (
+          <ul className="space-y-3">
+            {subscriptions.map((subscription) => {
+              const meta = SUBSCRIPTION_STATUS_META[subscription.status];
+              const chargeNote =
+                subscription.status === "active" && subscription.next_charge_at
+                  ? `Следующее списание: ${formatDateTime(subscription.next_charge_at)}`
+                  : subscription.canceled_at
+                    ? `Отключён: ${formatDateTime(subscription.canceled_at)}`
+                    : "Списаний больше не будет";
+
+              return (
+                <li key={subscription.id}>
+                  <Card className="space-y-3 p-4 sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <p className="text-xs text-muted">{subscription.merchant.name}</p>
+                        <h3 className="text-base font-semibold text-ink">{subscription.title}</h3>
+                        <p className="text-sm text-secondary">
+                          <Money amount={subscription.amount} strong className="text-ink" /> ·
+                          каждые {subscription.period_days} дн.
+                        </p>
+                      </div>
+                      <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                      <p className="text-xs text-muted">{chargeNote}</p>
+                      {isSubscriptionCancelable(subscription.status) ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="min-h-11"
+                          loading={cancelingSubscriptionId === subscription.id}
+                          disabled={cancelSubscriptionMutation.isPending}
+                          leading={<XCircle aria-hidden="true" className="size-4" />}
+                          onClick={() => void handleCancelSubscription(subscription)}
+                        >
+                          Отключить
+                        </Button>
+                      ) : null}
+                    </div>
+                  </Card>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
