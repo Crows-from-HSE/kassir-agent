@@ -3,12 +3,12 @@
 set -e
 T="Authorization: Bearer demo-token"
 U="http://127.0.0.1:8010/catalog/v1"
-D=$(date +%Y-%m-%d)
+D=$(python3 -c "import datetime; print(datetime.date.today() + datetime.timedelta(days=1))")  # завтра: не зависит от времени запуска
 J="python3 -m json.tool"
 
-echo "=== quote (спа 15:00 x2 + вино) ==="
+echo "=== quote (спа завтра 15:00 x2 + чай) ==="
 QT=$(curl -s -X POST -H "$T" -H "Content-Type: application/json" \
-  -d "{\"items\":[{\"product_id\":\"spa-ritual\",\"variant_id\":\"spa-60\",\"quantity\":2,\"starts_at\":\"${D}T15:00:00+03:00\"},{\"product_id\":\"wine-bottle\",\"quantity\":1}]}" \
+  -d "{\"items\":[{\"product_id\":\"spa-ritual\",\"variant_id\":\"spa-60\",\"quantity\":2,\"starts_at\":\"${D}T15:00:00+03:00\"},{\"product_id\":\"tea-ceremony-plus\",\"quantity\":1}]}" \
   "$U/merchants/park-hotel/quotes")
 echo "$QT" | $J
 QID=$(echo "$QT" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")

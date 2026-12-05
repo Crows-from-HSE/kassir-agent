@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOTEL = MerchantRegistry.load(ROOT / "merchants").get("park-hotel")
 ITEMS = [
     {"product_id": "dinner-for-two", "title": "Ужин для двоих", "quantity": 1, "amount": {"value": "3200.00"}},
-    {"product_id": "wine-bottle", "title": "Вино", "quantity": 3, "amount": {"value": "1000.00"}},
+    {"product_id": "tea-ceremony-plus", "title": "Чай и десерт", "quantity": 3, "amount": {"value": "1000.00"}},
 ]
 
 
@@ -88,12 +88,12 @@ async def test_mcp_missing_token():
 def test_receipt_lines_match_total():
     receipt = build_receipt(HOTEL, ITEMS, customer_block("a@b.ru", None))
     assert receipt["tax_system_code"] == 2 and receipt["internet"] is True
-    wine = receipt["items"][1]
+    tea = receipt["items"][1]
     # 1000 ₽ не делится на 3 без остатка — одна позиция на всю сумму, чтобы чек сошёлся до копейки
-    assert wine["quantity"] == 1 and wine["amount"]["value"] == "1000.00"
+    assert tea["quantity"] == 1 and tea["amount"]["value"] == "1000.00"
     total = sum(to_decimal(i["amount"]) * i["quantity"] for i in receipt["items"])
     assert total == Decimal("4200.00")
-    assert wine["payment_subject"] == "commodity" and receipt["items"][0]["payment_subject"] == "service"
+    assert tea["payment_subject"] == "commodity" and receipt["items"][0]["payment_subject"] == "service"
 
 
 @pytest.mark.parametrize("refund", ["4200.00", "1000.00", "0.01", "2940.00"])

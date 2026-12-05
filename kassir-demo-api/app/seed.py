@@ -1,7 +1,7 @@
 # Демо-конфиги трёх продавцов. Данные подобраны по их сайтам:
-#   park-hotel  — парк-отель «Европа» (https://hotel31.ru, Белгород)
-#   flower-shop — Flor2U (https://flor2u.ru, Москва)
-#   mastersam   — «Мастерсам», центр ИТ-образования (https://mastersam.org, Москва)
+#   park-hotel  — загородный парк-отель (вымышленный)
+#   flower-shop — цветочная лавка с доставкой (вымышленная)
+#   mastersam   — школа ИТ-курсов для детей и взрослых (вымышленная)
 # Структура повторяет контракт Catalog API: профиль + каталог с вариантами и ограничениями.
 
 WIDGET_BY_MERCHANT = {}
@@ -11,16 +11,16 @@ MERCHANTS: dict[str, dict] = {
     # ---------------------------------------------------------------- отель
     "park-hotel": {
         "id": "park-hotel",
-        "name": "Парк-отель «Европа» (демо)",
+        "name": "Парк-отель (демо)",
         "number_prefix": "PH",
         "short_description": "Отель в сосновом лесу: ресторан, спа, прокат и беседки",
         "description": (
-            "Загородный парк-отель в Белгороде, в сосновом лесу рядом с центром. "
-            "Ресторан средиземноморской кухни «Лес и Лис», спа-комплекс и массаж, прокат велосипедов, "
-            "беседки с мангалом, трансфер в аквапарк «Лазурный» со скидкой 30%. Можно с питомцами."
+            "Загородный парк-отель в сосновом лесу недалеко от города. "
+            "Ресторан средиземноморской кухни «Сосновая роща», спа-комплекс и массаж, прокат велосипедов, "
+            "беседки с мангалом, трансфер в аквапарк со скидкой 30%. Можно с питомцами."
         ),
         "timezone": "Europe/Moscow",
-        "site": "https://hotel31.ru",
+        "site": "https://park-hotel.example",
         "working_hours": [
             {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "from": "07:00", "to": "23:00"}
         ],
@@ -28,7 +28,7 @@ MERCHANTS: dict[str, dict] = {
             "Заказ в номер принимается с 12:00 до 23:00",
             "Спа работает с 10:00 до 22:00, вход с 16 лет",
             "Беседки бронируются минимум на 2 часа",
-            "Скидка 30% в аквапарке «Лазурный», бесплатный трансфер от отеля",
+            "Скидка 30% в аквапарке, бесплатный трансфер от отеля",
         ],
         "cancellation_policy": "Бесплатная отмена не позднее чем за 2 часа до начала",
         "categories": [
@@ -38,7 +38,7 @@ MERCHANTS: dict[str, dict] = {
             {"id": "leisure", "title": "Беседки и отдых"},
         ],
         "widget": {
-            "title": "Консьерж парк-отеля «Европа»",
+            "title": "Консьерж парк-отеля",
             "greeting": "Здравствуйте! Подскажу с ужином в номер, спа и прокатом. Что хотите?",
             "primary_color": "#2e7d32",
             "position": "right",
@@ -49,7 +49,7 @@ MERCHANTS: dict[str, dict] = {
                 "id": "dinner-for-two",
                 "title": "Сет «Ужин для двоих»",
                 "short_description": "Салат, горячее и десерт на двоих с доставкой в номер",
-                "description": "Готовый сет из ресторана «Лес и Лис»: салат, горячее и десерт. Привезём в номер к нужному времени.",
+                "description": "Готовый сет из ресторана «Сосновая роща»: салат, горячее и десерт. Привезём в номер к нужному времени.",
                 "category_id": "restaurant",
                 "availability_type": "on_demand",
                 "pricing_model": "per_item",
@@ -58,8 +58,6 @@ MERCHANTS: dict[str, dict] = {
                 "constraints": {"min_quantity": 1, "max_quantity": 3, "order_cutoff": "23:00", "available_hours": "12:00-23:00"},
                 "cancellation": {"free_until_minutes_before": 60, "fee_percent_after": 0, "description": "Бесплатная отмена за час до доставки"},
                 "upsell": [
-                    {"product_id": "wine-bottle", "title": "Бутылка вина к ужину", "price_from": "1800.00",
-                     "reason": "К ужину на двоих гости часто берут вино"},
                     {"product_id": "breakfast-in-room", "title": "Завтрак в номер на завтра", "price_from": "1200.00",
                      "reason": "Завтрак можно заказать заранее на утро"},
                 ],
@@ -67,7 +65,7 @@ MERCHANTS: dict[str, dict] = {
             {
                 "id": "room-service-menu",
                 "title": "Меню ресторана с доставкой в номер",
-                "short_description": "Блюда из меню «Лес и Лис», доставка с 12:00 до 23:00",
+                "short_description": "Блюда из меню «Сосновая роща», доставка с 12:00 до 23:00",
                 "description": "Соберите заказ из меню ресторана средиземноморской кухни. Доставим в номер.",
                 "category_id": "restaurant",
                 "availability_type": "on_demand",
@@ -76,23 +74,7 @@ MERCHANTS: dict[str, dict] = {
                 "tags": ["ужин", "обед", "в номер", "меню"],
                 "constraints": {"min_quantity": 1, "max_quantity": 10, "order_cutoff": "23:00", "available_hours": "12:00-23:00"},
                 "upsell": [
-                    {"product_id": "wine-bottle", "title": "Бутылка вина к ужину", "price_from": "1800.00",
-                     "reason": "Вино дополняет ужин из меню"},
                 ],
-            },
-            {
-                "id": "wine-bottle",
-                "title": "Вино красное сухое",
-                "short_description": "0,75 л, к ужину и беседке",
-                "description": "Красное сухое вино, 0,75 л. Охлаждённое, с бокалами.",
-                "category_id": "restaurant",
-                "availability_type": "stock",
-                "pricing_model": "per_item",
-                "price": "1800.00",
-                "stock_quantity": 12,
-                "tags": ["вино", "напитки", "к ужину"],
-                "constraints": {"min_quantity": 1, "max_quantity": 4},
-                "attributes": {"объём": "0,75 л"},
             },
             {
                 "id": "breakfast-in-room",
@@ -198,13 +180,14 @@ MERCHANTS: dict[str, dict] = {
                 "cancellation": {"free_until_minutes_before": 720, "fee_percent_after": 30,
                                  "description": "Бесплатно за 12 часов до начала, позже удерживаем 30%"},
                 "tags": ["беседка", "мангал", "компания", "шашлык"],
+                "split_allowed": True,
                 "attributes": {"вместимость": "до 10 человек"},
             },
             {
                 "id": "aquapark-lazurny",
-                "title": "Аквапарк «Лазурный» со скидкой 30%",
+                "title": "Аквапарк со скидкой 30%",
                 "short_description": "Билет на день со скидкой 30% и бесплатный трансфер",
-                "description": "Билет в аквапарк «Лазурный» со скидкой 30% для гостей отеля и бесплатный трансфер.",
+                "description": "Билет в аквапарк со скидкой 30% для гостей отеля и бесплатный трансфер.",
                 "category_id": "leisure",
                 "availability_type": "on_demand",
                 "pricing_model": "per_person",
@@ -216,7 +199,7 @@ MERCHANTS: dict[str, dict] = {
                 "id": "room-night",
                 "title": "Сутки в номере",
                 "short_description": "Стандартные и улучшенные номера, можно с питомцем",
-                "description": "Ночь в парк-отеле «Европа»: номер со всем необходимым, можно с питомцем. Парковка и Wi-Fi бесплатно.",
+                "description": "Ночь в парк-отеле: номер со всем необходимым, можно с питомцем. Парковка и Wi-Fi бесплатно.",
                 "category_id": "leisure",
                 "availability_type": "stock",
                 "pricing_model": "per_item",
@@ -232,7 +215,7 @@ MERCHANTS: dict[str, dict] = {
     # ------------------------------------------------------------ цветы
     "flower-shop": {
         "id": "flower-shop",
-        "name": "Flor2U (демо)",
+        "name": "Цветочная лавка (демо)",
         "number_prefix": "FL",
         "short_description": "Доставка букетов и подарков по Москве, круглосуточно",
         "description": (
@@ -241,7 +224,7 @@ MERCHANTS: dict[str, dict] = {
             "Фото букета перед доставкой."
         ),
         "timezone": "Europe/Moscow",
-        "site": "https://flor2u.ru",
+        "site": "https://flower-shop.example",
         "working_hours": [
             {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "from": "00:00", "to": "23:59"}
         ],
@@ -258,7 +241,7 @@ MERCHANTS: dict[str, dict] = {
             {"id": "subscription", "title": "Подписка"},
         ],
         "widget": {
-            "title": "Флорист Flor2U",
+            "title": "Флорист цветочной лавки",
             "greeting": "Здравствуйте! Соберу букет и доставлю по Москве. Что дарим?",
             "primary_color": "#c2185b",
             "position": "right",
@@ -391,22 +374,22 @@ MERCHANTS: dict[str, dict] = {
     # ------------------------------------------------------------- курсы
     "mastersam": {
         "id": "mastersam",
-        "name": "Мастерсам (демо)",
+        "name": "Школа ИТ-курсов (демо)",
         "number_prefix": "MS",
         "short_description": "ИТ-курсы для детей и взрослых, очно в Москве и онлайн",
         "description": (
-            "Центр ИТ-образования в Москве (КЦ «Москвич», м. Текстильщики). Курсы программирования, "
+            "Центр ИТ-образования для детей и взрослых. Курсы программирования, "
             "искусственного интеллекта, робототехники и 3D-печати для детей и взрослых. "
             "Записать можно через агента — начните с бесплатного пробного урока."
         ),
         "timezone": "Europe/Moscow",
-        "site": "https://mastersam.org",
+        "site": "https://it-school.example",
         "working_hours": [
             {"days": ["mon", "tue", "wed", "thu", "fri"], "from": "10:00", "to": "20:00"},
             {"days": ["sat", "sun"], "from": "11:00", "to": "18:00"},
         ],
         "rules": [
-            "Занятия проходят в КЦ «Москвич», м. Текстильщики",
+            "Занятия проходят очно в учебном центре школы",
             "Пробный урок бесплатный, запись заранее",
             "Абонемент списывается раз в месяц, отмена — за 7 дней до списания",
         ],
@@ -418,7 +401,7 @@ MERCHANTS: dict[str, dict] = {
             {"id": "extra", "title": "Разовые занятия и сертификаты"},
         ],
         "widget": {
-            "title": "Мастерсам — запись на курсы",
+            "title": "Школа ИТ-курсов — запись на курсы",
             "greeting": "Привет! Расскажу про курсы и запишу на бесплатный пробный урок.",
             "primary_color": "#1565c0",
             "position": "right",
@@ -455,7 +438,7 @@ MERCHANTS: dict[str, dict] = {
                 "tags": ["дети", "python", "программирование", "игры"],
                 "constraints": {"min_quantity": 1, "max_quantity": 2},
                 "recurring": {"period_days": 30, "description": "Абонемент 8 000 ₽ в месяц"},
-                "attributes": {"возраст": "8–14 лет", "формат": "очно в КЦ «Москвич»"},
+                "attributes": {"возраст": "8–14 лет", "формат": "очно в учебном центре"},
                 "upsell": [
                     {"product_id": "kids-robotics", "title": "Робототехника", "price_from": "8000.00",
                      "reason": "Второй курс для ребёнка — со скидкой при записи на два направления"},
@@ -655,33 +638,10 @@ EXTRA_PRODUCTS: dict[str, list[dict]] = {
             "tags": ["сауна", "баня", "компания", "пар"],
         },
         {
-            "id": "wine-tasting",
-            "title": "Дегустация вина в «Лес и Лис»",
-            "short_description": "Пять средиземноморских вин с сомелье, 60 минут",
-            "description": "Дегустация пяти вин от шеф-сомелье ресторана «Лес и Лис» с закусками.",
-            "category_id": "restaurant",
-            "availability_type": "slots",
-            "pricing_model": "per_person",
-            "price": "1500.00",
-            "variants": [
-                {"id": "tasting-60", "title": "60 минут", "price": "1500.00", "duration_minutes": 60, "capacity": 10},
-            ],
-            "constraints": {"min_quantity": 1, "max_quantity": 4, "lead_time_minutes": 120,
-                            "available_hours": "17:00-22:00"},
-            "cancellation": {"free_until_minutes_before": 120, "fee_percent_after": 0,
-                             "description": "Бесплатная отмена за 2 часа до дегустации"},
-            "tags": ["вино", "дегустация", "ресторан", "вечер"],
-            "attributes": {"возраст": "с 18 лет"},
-            "upsell": [
-                {"product_id": "dinner-for-two", "title": "Сет «Ужин для двоих»", "price_from": "3200.00",
-                 "reason": "После дегустации гости часто остаются на ужин"},
-            ],
-        },
-        {
             "id": "airport-transfer",
             "title": "Трансфер в аэропорт",
             "short_description": "Автомобиль отеля в любую сторону, до 4 человек",
-            "description": "Трансфер отель — аэропорт Белгорода и обратно. Автомобиль до 4 пассажиров.",
+            "description": "Трансфер отель — аэропорт и обратно. Автомобиль до 4 пассажиров.",
             "category_id": "leisure",
             "availability_type": "on_demand",
             "pricing_model": "per_item",
@@ -692,8 +652,8 @@ EXTRA_PRODUCTS: dict[str, list[dict]] = {
         {
             "id": "romantic-decor",
             "title": "Романтическое оформление номера",
-            "short_description": "Лепестки, шары, свечи и напиток — сюрприз к приезду",
-            "description": "Оформим номер к романтическому вечеру: лепестки роз, свечи, шары и бутылка игристого.",
+            "short_description": "Лепестки, шары, свечи и десерт — сюрприз к приезду",
+            "description": "Оформим номер к романтическому вечеру: лепестки роз, свечи, шары и десерт.",
             "category_id": "leisure",
             "availability_type": "on_demand",
             "pricing_model": "per_item",
@@ -709,7 +669,7 @@ EXTRA_PRODUCTS: dict[str, list[dict]] = {
             "id": "picnic-basket",
             "title": "Пикник-корзина в парке",
             "short_description": "Плед, закуски и лимонад на двоих — накроем в соснах",
-            "description": "Пикник в парке отеля: плед, закуски от «Лес и Лис», лимонад. Накроем в выбранном месте.",
+            "description": "Пикник в парке отеля: плед, закуски от «Сосновая роща», лимонад. Накроем в выбранном месте.",
             "category_id": "leisure",
             "availability_type": "stock",
             "pricing_model": "per_item",
@@ -718,8 +678,6 @@ EXTRA_PRODUCTS: dict[str, list[dict]] = {
             "tags": ["пикник", "парк", "на двоих", "отдых"],
             "constraints": {"min_quantity": 1, "max_quantity": 2},
             "upsell": [
-                {"product_id": "wine-bottle", "title": "Бутылка вина", "price_from": "1800.00",
-                 "reason": "Вино дополняет пикник в парке"},
             ],
         },
         {
@@ -1084,7 +1042,6 @@ EXTRA_PRODUCTS: dict[str, list[dict]] = {
 BUSY_HOURS.update({
     ("park-hotel", "hammam", "hammam-45"): {13: 1, 16: 2},
     ("park-hotel", "sauna", "sauna-big"): {18: 1},
-    ("park-hotel", "wine-tasting", "tasting-60"): {19: 5},
     ("park-hotel", "kids-room", "kids-room-1"): {17: 1},
     ("mastersam", "workshop-3d-robot", "ws-90"): {15: 3},
 })
@@ -1099,7 +1056,7 @@ EXTRA_PRODUCTS_2: dict[str, list[dict]] = {
     "park-hotel": [
         {
             "id": "breakfast-continental",
-            "title": "Завтрак в ресторане «Лес и Лис»",
+            "title": "Завтрак в ресторане «Сосновая роща»",
             "short_description": "Континентальный завтрак, с 07:00",
             "description": "Завтрак в ресторане с видом на сосновый парк: выпечка, яйца, сырная нарезка, кофе или чай.",
             "category_id": "restaurant",
@@ -1155,40 +1112,10 @@ EXTRA_PRODUCTS_2: dict[str, list[dict]] = {
             "pricing_model": "per_item",
             "price": "1200.00",
             "stock_quantity": 10,
-            "tags": ["сыр", "закуски", "к вину"],
+            "tags": ["сыр", "закуски", "к ужину"],
             "constraints": {"min_quantity": 1, "max_quantity": 4},
             "upsell": [
-                {"product_id": "wine-bottle", "title": "Бутылка вина", "price_from": "1800.00",
-                 "reason": "Сырная тарелка раскрывается с вином"},
             ],
-        },
-        {
-            "id": "wine-white",
-            "title": "Вино белое сухое",
-            "short_description": "0,75 л, к рыбе и пасте",
-            "description": "Белое сухое вино, 0,75 л. Охлаждённое, с бокалами.",
-            "category_id": "restaurant",
-            "availability_type": "stock",
-            "pricing_model": "per_item",
-            "price": "1800.00",
-            "stock_quantity": 10,
-            "tags": ["вино", "белое", "напитки"],
-            "constraints": {"min_quantity": 1, "max_quantity": 4},
-            "attributes": {"объём": "0,75 л"},
-        },
-        {
-            "id": "prosecco",
-            "title": "Игристое Prosecco",
-            "short_description": "0,75 л, к романтическому вечеру",
-            "description": "Игристое вино 0,75 л, охлаждённое. Частый выбор к романтическому оформлению номера.",
-            "category_id": "restaurant",
-            "availability_type": "stock",
-            "pricing_model": "per_item",
-            "price": "2200.00",
-            "stock_quantity": 8,
-            "tags": ["игристое", "prosecco", "романтика"],
-            "constraints": {"min_quantity": 1, "max_quantity": 4},
-            "attributes": {"объём": "0,75 л"},
         },
         {
             "id": "peeling-scrub",
