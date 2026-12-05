@@ -359,19 +359,19 @@ class FakeMcpServer:
                 },
             },
             {
-                "name": "get_payments_list",
+                "name": "get_payments",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"created_at.gte": {"type": "string"}, "limit": {"type": "integer"}},
+                    "properties": {"created_at_gte": {"type": "string"}, "limit": {"type": "integer"}},
                 },
             },
             {
-                "name": "get_refunds_list",
+                "name": "get_refunds",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "payment_id": {"type": "string"},
-                        "created_at.gte": {"type": "string"},
+                        "created_at_gte": {"type": "string"},
                         "limit": {"type": "integer"},
                     },
                 },
@@ -407,9 +407,9 @@ class FakeMcpServer:
             }
             self.refunds.append(payload)
             return payload
-        if name == "get_payments_list":
+        if name == "get_payments":
             return {"items": self.payments}
-        if name == "get_refunds_list":
+        if name == "get_refunds":
             return {"items": [r for r in self.refunds if r["payment_id"] == args.get("payment_id")]}
         return {"id": "x", "status": "succeeded"}
 

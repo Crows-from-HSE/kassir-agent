@@ -120,7 +120,7 @@ async def test_refund_lost_response_found_in_list_not_repeated(lossy):
     info = await gw.create_refund(HOTEL, payment_id="pay-9", total="1500", description="Отмена", receipt=None)
     assert info.id == "rfd-1" and info.amount["value"] == "1500.00"
     assert _count(server, "create_refund") == 1  # второго возврата нет
-    assert _count(server, "get_refunds_list") == 1
+    assert _count(server, "get_refunds") == 1
 
 
 async def test_refund_not_reached_is_not_retried(lossy):
@@ -129,7 +129,7 @@ async def test_refund_not_reached_is_not_retried(lossy):
     with pytest.raises(PaymentOutcomeUnknown, match="сотрудник проверит"):
         await gw.create_refund(HOTEL, payment_id="pay-9", total="1500", description="Отмена", receipt=None)
     assert _count(server, "create_refund") == 0 and server.refunds == []
-    assert _count(server, "get_refunds_list") == 2  # список мог отстать — смотрим дважды
+    assert _count(server, "get_refunds") == 2  # список мог отстать — смотрим дважды
 
 
 async def test_refund_of_same_amount_earlier_is_not_mistaken(lossy):

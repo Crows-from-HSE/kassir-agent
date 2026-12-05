@@ -4,7 +4,8 @@
 
 Если ЮKassa не ответила (таймаут, обрыв), исход операции неизвестен:
 - платёж по ссылке и счёт повторяем один раз: без оплаты гостем деньги не двигаются;
-- возврат и автоплатёж вслепую не повторяем: ищем операцию в `get_refunds_list` / `get_payments_list`.
+- возврат и автоплатёж вслепую не повторяем: ищем операцию в `get_refunds` / `get_payments`
+  (имена инструментов — из `tools/list` MCP хакатона).
 """
 
 from __future__ import annotations
@@ -339,9 +340,8 @@ class YooKassaMcpGateway:
 
             found = await self._find(
                 merchant,
-                "get_payments_list",
+                "get_payments",
                 {
-                    "created_at.gte": iso(started - CLOCK_SKEW),
                     "created_at_gte": iso(started - CLOCK_SKEW),
                     "limit": 100,
                 },
@@ -396,10 +396,9 @@ class YooKassaMcpGateway:
 
             found = await self._find(
                 merchant,
-                "get_refunds_list",
+                "get_refunds",
                 {
                     "payment_id": payment_id,
-                    "created_at.gte": iso(started - CLOCK_SKEW),
                     "created_at_gte": iso(started - CLOCK_SKEW),
                     "limit": 100,
                 },
