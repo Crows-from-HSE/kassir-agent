@@ -36,7 +36,7 @@ info:
     ## Типы наличия
     | `availability_type` | Что продаём | Как проверяется | Пример |
     | --- | --- | --- | --- |
-    | `stock` | товар в штуках | остаток | букет, бутылка вина |
+    | `stock` | товар в штуках | остаток | букет, сырная тарелка |
     | `slots` | сеанс фиксированной длительности по расписанию | свободные места в сеансе | спа 60 минут |
     | `rental` | аренда на выбранное время | свободные единицы на весь интервал | велосипед, беседка |
     | `on_demand` | услуга в часы работы без лимита | часы работы и крайнее время заказа | ужин в номер |
@@ -389,8 +389,8 @@ paths:
               items:
                 - product_id: dinner-for-two
                   quantity: 1
-                - product_id: wine-bottle
-                  variant_id: wine-red
+                - product_id: fruit-plate
+                  variant_id: fruit-large
                   quantity: 1
               delivery:
                 room: "214"
@@ -413,9 +413,9 @@ paths:
                     pricing_model: per_item
                     unit_price: { value: "3200.00", currency: RUB }
                     amount: { value: "3200.00", currency: RUB }
-                  - product_id: wine-bottle
-                    variant_id: wine-red
-                    title: Вино красное сухое, 0,75 л
+                  - product_id: fruit-plate
+                    variant_id: fruit-large
+                    title: Фруктовая тарелка, большая
                     quantity: 1
                     pricing_model: per_item
                     unit_price: { value: "1800.00", currency: RUB }
@@ -1119,16 +1119,16 @@ components:
       properties:
         product_id:
           type: string
-          example: wine-bottle
+          example: fruit-plate
         title:
           type: string
-          example: Бутылка вина к ужину
+          example: Фруктовая тарелка к ужину
         price_from:
           $ref: "#/components/schemas/Amount"
         reason:
           type: string
           description: Почему предлагать — подсказка для модели.
-          example: К ужину на двоих гости часто берут вино
+          example: К ужину на двоих гости часто берут фруктовую тарелку
 
     CartItem:
       type: object
