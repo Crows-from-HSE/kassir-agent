@@ -1,0 +1,41 @@
+export {
+  assertNever,
+  BLOCK_TYPES,
+  blockOfType,
+  isBlockType,
+  lastMessageId,
+  mergeMessages,
+} from "./model/blocks";
+export { chatKeys, type ChatMessageCache } from "./api/query-keys";
+export {
+  useChatMessagesQuery,
+  useEnsureChat,
+  useOpenChatMutation,
+  useResetChatMutation,
+} from "./api/use-chat";
+export type {
+  BlockType,
+  Chat,
+  ChatList,
+  ChatWithMessages,
+  Confirmation,
+  ConfirmationAction,
+  ConfirmationBlock,
+  ConfirmationDecision,
+  ConfirmationResult,
+  ConfirmationStatus,
+  EscalateRequest,
+  Message,
+  MessageAuthor,
+  MessageBlock,
+  MessageList,
+  MessageRole,
+  Option,
+  OptionsBlock,
+  OrderBlock,
+  PaymentLinkBlock,
+  PaymentStatusBlock,
+  ProductCard,
+  ProductsBlock,
+  SplitBlock,
+} from "./model/types";

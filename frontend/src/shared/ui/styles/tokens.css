@@ -1,0 +1,313 @@
+/**
+ * Дизайн-токены скопированы с tbank-online.com (T-Bank UI):
+ * cdn.tbank-online.com/tui-css-variables → --tui-* (light/dark) + компонентные
+ * значения радиусов и теней с сайта.
+ *
+ * ЕДИНСТВЕННЫЙ файл, где разрешены реальные цвета (HEX / rgb / hsl).
+ * Всё остальное в проекте использует семантические токены.
+ *
+ * Уровни:
+ *   1. primitives  — сырая палитра Т-Банка, только здесь;
+ *   2. semantic    — роль в интерфейсе (surface, text, brand, status);
+ *   3. component   — привязка роли к элементу (button, bubble, card).
+ *
+ * Селектор `:root, :host` — чтобы токены работали и в обычном документе,
+ * и внутри Shadow DOM виджета.
+ */
+:root,
+:host {
+  color-scheme: light dark;
+
+  /* ── 1. primitives · палитра Т-Банка ──────────────────────────── */
+  /* Жёлтый бренд */
+  --k-tbank-yellow: #ffdd2d;
+  --k-tbank-yellow-hover: #ffcd33;
+  --k-tbank-yellow-pressed: #fab619;
+  --k-tbank-yellow-pale: #ffdd2d4d;
+  --k-tbank-yellow-highlight: #ffdd2d52;
+  --k-tbank-yellow-highlight-pressed: #fab61966;
+
+  /* Синий accent */
+  --k-tbank-blue: #428bf9;
+  --k-tbank-blue-hover: #126df7;
+  --k-tbank-blue-pressed: #156ed4;
+  --k-tbank-blue-hover-alt: #165eca;
+  --k-tbank-blue-pressed-alt: #1455b8;
+  --k-tbank-blue-dark: #66a3ff;
+  --k-tbank-blue-dark-hover: #7fb0fb;
+  --k-tbank-blue-pale: #428bf929;
+  --k-tbank-blue-pale-hover: #428bf93d;
+  --k-tbank-blue-pale-dark: #428bf952;
+
+  /* Зелёный positive */
+  --k-tbank-green: #00b92d;
+  --k-tbank-green-text: #00a328;
+  --k-tbank-green-text-hover: #038c24;
+  --k-tbank-green-text-dark: #00e037;
+  --k-tbank-green-pale: #00b92d29;
+  --k-tbank-green-pale-dark: #00b92d52;
+
+  /* Красный negative */
+  --k-tbank-red: #f52222;
+  --k-tbank-red-hover: #cd2324;
+  --k-tbank-red-pressed: #9c0707;
+  --k-tbank-red-dark: #ff4d4d;
+  --k-tbank-red-dark-hover: #ff6666;
+  --k-tbank-red-pale: #f5222224;
+  --k-tbank-red-pale-dark: #f5222252;
+
+  /* Оранжевый warning */
+  --k-tbank-orange: #faa805;
+  --k-tbank-orange-text: #ef8007;
+  --k-tbank-orange-text-hover: #dd9403;
+  --k-tbank-orange-text-dark: #fab619;
+  --k-tbank-orange-pale-dark: #ffdd2d3d;
+
+  /* Нейтральная шкала (opaque) */
+  --k-tbank-white: #ffffff;
+  --k-tbank-black: #000000;
+  --k-tbank-base-alt: #f6f7f8;
+  --k-tbank-border-opaque: #e1e3e4;
+  --k-tbank-border-opaque-hover: #c7cbcf;
+  --k-tbank-icon: #9299a2;
+  --k-tbank-neutral: #79818c;
+  --k-tbank-tooltip: #575b61;
+  --k-tbank-ink: #333333;
+  --k-tbank-base-dark: #202020;
+  --k-tbank-elevation-1-dark: #292929;
+  --k-tbank-elevation-2-dark: #333333;
+  --k-tbank-elevation-3-dark: #525252;
+  --k-tbank-neutral-on-base-dark: #2c2c2e;
+  --k-tbank-neutral-on-elevation-dark: #383838;
+
+  /* Чернила и текст (полупрозрачные — как в TUI) */
+  --k-tbank-text-primary: #000000cc;
+  --k-tbank-text-secondary: #000000b3;
+  --k-tbank-text-tertiary: #0000008a;
+  --k-tbank-text-primary-dark: #ffffff;
+  --k-tbank-text-secondary-dark: #ffffffe6;
+  --k-tbank-text-tertiary-dark: #ffffffb3;
+
+  /* Границы */
+  --k-tbank-border: #0010241f;
+  --k-tbank-border-hover: #00102438;
+  --k-tbank-border-strong: #00102452;
+  --k-tbank-border-focus: #0010248f;
+  --k-tbank-border-dark: #ffffff26;
+  --k-tbank-border-dark-strong: #ffffff66;
+  --k-tbank-border-dark-focus: #ffffff;
+
+  /* Оверлеи и выделение */
+  --k-tbank-overlay: #000000b3;
+  --k-tbank-overlay-dark: #202020cc;
+  --k-tbank-overlay-glass: #00000066;
+  --k-tbank-selection: #428bf93d;
+  --k-tbank-highlight: #00000014;
+  --k-tbank-highlight-dark: #ffffff1a;
+  --k-tbank-skeleton: #00000008;
+  --k-tbank-skeleton-dark: #ffffff26;
+
+  /* ── 2. semantic ───────────────────────────────────────────────── */
+  /* 2.1 Бренд: жёлтый Т-Банка + тёмные чернила на нём.
+     --k-color-brand и --k-color-on-brand могут переопределяться в рантайме
+     из merchant.widget.primary_color (с проверкой AA). */
+  --k-color-brand: var(--k-tbank-yellow);
+  --k-color-brand-hover: var(--k-tbank-yellow-hover);
+  --k-color-brand-soft: var(--k-tbank-yellow-pale);
+  --k-color-on-brand: var(--k-tbank-ink);
+
+  /* 2.2 Поверхности */
+  --k-bg-canvas: var(--k-tbank-white);
+  --k-bg-surface: var(--k-tbank-white);
+  --k-bg-surface-muted: var(--k-tbank-base-alt);
+  --k-bg-overlay: var(--k-tbank-overlay);
+  --k-bg-inverse: var(--k-tbank-black);
+
+  /* 2.3 Текст */
+  --k-text-primary: var(--k-tbank-text-primary);
+  --k-text-secondary: var(--k-tbank-text-secondary);
+  --k-text-muted: var(--k-tbank-text-tertiary);
+  --k-text-inverse: var(--k-tbank-white);
+  --k-text-link: var(--k-tbank-blue-pressed);
+  --k-text-danger: var(--k-tbank-red-hover);
+
+  /* 2.4 Границы и фокус */
+  --k-border-subtle: var(--k-tbank-border);
+  --k-border-strong: var(--k-tbank-border-strong);
+  --k-border-focus: var(--k-tbank-border-focus);
+
+  /* 2.5 Статусы: pale-фон Т-Банка + чернила (AA ≥ 4.5 на всех чипах).
+     Цвет статуса читается по фону, текст остаётся контрастным. */
+  --k-status-success-bg: var(--k-tbank-green-pale);
+  --k-status-success-fg: var(--k-tbank-text-primary);
+  --k-status-warning-bg: var(--k-tbank-yellow-pale);
+  --k-status-warning-fg: var(--k-tbank-text-primary);
+  --k-status-danger-bg: var(--k-tbank-red-pale);
+  --k-status-danger-fg: var(--k-tbank-text-primary);
+  --k-status-info-bg: var(--k-tbank-blue-pale);
+  --k-status-info-fg: var(--k-tbank-text-primary);
+  --k-status-neutral-bg: var(--k-tbank-highlight);
+  --k-status-neutral-fg: var(--k-tbank-text-primary);
+
+  /* 2.6 Тени (TUI: small / popup / medium / modal) */
+  --k-shadow-card: 0px 5px 20px 0px rgba(0, 0, 0, 0.102);
+  --k-shadow-overlay: 0px 8px 28px 0px rgba(0, 0, 0, 0.161);
+  --k-shadow-modal: 0px 18px 30px rgba(51, 51, 51, 0.52);
+
+  /* 2.7 Типографика (TUI: T-Sans / Neue Haas Unica W1G / JetBrains Mono) */
+  /* Семейства и метрики — из fonts.css (kit Т-Банка): fallback подобран
+     так, чтобы подмена шрифта не давала layout shift. */
+  --k-font-sans: "dsText", "dsText Fallback", system-ui, sans-serif;
+  --k-font-display: "dsHeading", "dsHeading Fallback", system-ui, sans-serif;
+  --k-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --k-text-xs: 11px;
+  --k-text-sm: 13px;
+  --k-text-md: 15px;
+  --k-text-lg: 17px;
+  --k-text-xl: 24px;
+  --k-text-2xl: 36px;
+
+  --k-leading-tight: 1.12;
+  --k-leading-snug: 1.3;
+  --k-leading-normal: 1.6;
+
+  --k-weight-regular: 400;
+  --k-weight-medium: 500;
+  --k-weight-semibold: 600;
+
+  /* 2.8 Пространство и форма (шкала и радиусы Т-Банка) */
+  --k-space-1: 4px;
+  --k-space-2: 8px;
+  --k-space-3: 12px;
+  --k-space-4: 16px;
+  --k-space-5: 20px;
+  --k-space-6: 24px;
+  --k-space-7: 32px;
+  --k-space-8: 48px;
+  --k-space-9: 64px;
+
+  --k-radius-sm: 4px;
+  --k-radius-md: 8px;
+  --k-radius-lg: 12px;
+  --k-radius-card: 20px;
+  --k-radius-pill: 100px;
+
+  /* 2.9 Слои и движение (TUI: layer-popover/navigation/overlay/alerts) */
+  --k-z-base: 1;
+  --k-z-chat: 200;
+  --k-z-overlay: 300;
+  --k-z-toast: 400;
+
+  --k-duration-fast: 120ms;
+  --k-duration-normal: 200ms;
+  --k-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 2.10 Выделение текста: пара задаётся один раз на весь продукт,
+     поэтому выделение читается в любом месте (в т.ч. в Shadow DOM). */
+  --k-selection-bg: var(--k-tbank-selection);
+  --k-selection-fg: var(--k-tbank-text-primary);
+
+  /* ── 3. component ──────────────────────────────────────────────── */
+  --k-button-primary-bg: var(--k-color-brand);
+  --k-button-primary-bg-hover: var(--k-color-brand-hover);
+  --k-button-primary-fg: var(--k-color-on-brand);
+  --k-button-secondary-bg: var(--k-bg-surface-muted);
+  --k-button-secondary-fg: var(--k-text-primary);
+
+  --k-bubble-agent-bg: var(--k-bg-surface-muted);
+  --k-bubble-agent-fg: var(--k-text-primary);
+  --k-bubble-guest-bg: var(--k-color-brand);
+  --k-bubble-guest-fg: var(--k-color-on-brand);
+
+  --k-card-bg: var(--k-bg-surface);
+  --k-card-border: var(--k-border-subtle);
+  --k-card-radius: var(--k-radius-card);
+
+  --k-chat-surface: var(--k-bg-surface);
+  --k-chat-header-bg: var(--k-bg-surface);
+  --k-chat-composer-bg: var(--k-bg-surface);
+  --k-launcher-bg: var(--k-color-brand);
+  --k-launcher-fg: var(--k-color-on-brand);
+}
+
+/* Тёмная тема — значения из --tui-* (data-ib-layout-theme="dark").
+   Два входа: явный переключатель [data-theme] и системная тема.
+   `data-theme="light"` всегда побеждает системную. */
+:root[data-theme="dark"],
+:host([data-theme="dark"]) {
+  --k-bg-canvas: var(--k-tbank-base-dark);
+  --k-bg-surface: var(--k-tbank-elevation-1-dark);
+  --k-bg-surface-muted: var(--k-tbank-elevation-2-dark);
+  --k-bg-overlay: var(--k-tbank-overlay-dark);
+  --k-bg-inverse: var(--k-tbank-white);
+
+  --k-text-primary: var(--k-tbank-text-primary-dark);
+  --k-text-secondary: var(--k-tbank-text-secondary-dark);
+  --k-text-muted: var(--k-tbank-text-tertiary-dark);
+  --k-text-inverse: var(--k-tbank-black);
+  --k-text-link: var(--k-tbank-blue-dark);
+  --k-text-danger: var(--k-tbank-red-dark-hover);
+
+  --k-border-subtle: var(--k-tbank-border-dark);
+  --k-border-strong: var(--k-tbank-border-dark-strong);
+  --k-border-focus: var(--k-tbank-border-dark-focus);
+
+  --k-status-success-bg: var(--k-tbank-green-pale-dark);
+  --k-status-success-fg: var(--k-tbank-text-secondary-dark);
+  --k-status-warning-bg: var(--k-tbank-orange-pale-dark);
+  --k-status-warning-fg: var(--k-tbank-text-secondary-dark);
+  --k-status-danger-bg: var(--k-tbank-red-pale-dark);
+  --k-status-danger-fg: var(--k-tbank-text-secondary-dark);
+  --k-status-info-bg: var(--k-tbank-blue-pale-dark);
+  --k-status-info-fg: var(--k-tbank-text-secondary-dark);
+  --k-status-neutral-bg: var(--k-tbank-highlight-dark);
+  --k-status-neutral-fg: var(--k-tbank-text-secondary-dark);
+
+  --k-shadow-card: 0px 5px 20px 0px rgba(0, 0, 0, 0.4);
+  --k-shadow-overlay: 0px 8px 28px 0px rgba(0, 0, 0, 0.48);
+  --k-shadow-modal: 0px 18px 30px rgba(0, 0, 0, 0.6);
+
+  --k-selection-bg: var(--k-tbank-selection);
+  --k-selection-fg: var(--k-tbank-text-secondary-dark);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]),
+  :host(:not([data-theme="light"])) {
+    --k-bg-canvas: var(--k-tbank-base-dark);
+    --k-bg-surface: var(--k-tbank-elevation-1-dark);
+    --k-bg-surface-muted: var(--k-tbank-elevation-2-dark);
+    --k-bg-overlay: var(--k-tbank-overlay-dark);
+    --k-bg-inverse: var(--k-tbank-white);
+
+    --k-text-primary: var(--k-tbank-text-primary-dark);
+    --k-text-secondary: var(--k-tbank-text-secondary-dark);
+    --k-text-muted: var(--k-tbank-text-tertiary-dark);
+    --k-text-inverse: var(--k-tbank-black);
+    --k-text-link: var(--k-tbank-blue-dark);
+    --k-text-danger: var(--k-tbank-red-dark-hover);
+
+    --k-border-subtle: var(--k-tbank-border-dark);
+    --k-border-strong: var(--k-tbank-border-dark-strong);
+    --k-border-focus: var(--k-tbank-border-dark-focus);
+
+    --k-status-success-bg: var(--k-tbank-green-pale-dark);
+    --k-status-success-fg: var(--k-tbank-text-secondary-dark);
+    --k-status-warning-bg: var(--k-tbank-orange-pale-dark);
+    --k-status-warning-fg: var(--k-tbank-text-secondary-dark);
+    --k-status-danger-bg: var(--k-tbank-red-pale-dark);
+    --k-status-danger-fg: var(--k-tbank-text-secondary-dark);
+    --k-status-info-bg: var(--k-tbank-blue-pale-dark);
+    --k-status-info-fg: var(--k-tbank-text-secondary-dark);
+    --k-status-neutral-bg: var(--k-tbank-highlight-dark);
+    --k-status-neutral-fg: var(--k-tbank-text-secondary-dark);
+
+    --k-shadow-card: 0px 5px 20px 0px rgba(0, 0, 0, 0.4);
+    --k-shadow-overlay: 0px 8px 28px 0px rgba(0, 0, 0, 0.48);
+    --k-shadow-modal: 0px 18px 30px rgba(0, 0, 0, 0.6);
+
+    --k-selection-bg: var(--k-tbank-selection);
+    --k-selection-fg: var(--k-tbank-text-secondary-dark);
+  }
+}

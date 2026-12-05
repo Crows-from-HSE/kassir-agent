@@ -1,0 +1,137 @@
+/**
+ * Единственная точка подключения Tailwind.
+ * Утилиты маппятся на семантические токены, поэтому в компонентах
+ * нет ни HEX, ни palette-классов вроде `bg-green-600`.
+ *
+ * `@theme inline` обязателен: значения ссылаются на другие CSS-переменные,
+ * и Tailwind должен подставлять var(), а не резолвить значение на сборке.
+ */
+@import "./fonts.css";
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme inline {
+  /* Цвета → семантика */
+  --color-brand: var(--k-color-brand);
+  --color-brand-hover: var(--k-color-brand-hover);
+  --color-brand-soft: var(--k-color-brand-soft);
+  --color-on-brand: var(--k-color-on-brand);
+
+  --color-canvas: var(--k-bg-canvas);
+  --color-surface: var(--k-bg-surface);
+  --color-surface-muted: var(--k-bg-surface-muted);
+  --color-inverse: var(--k-bg-inverse);
+
+  --color-ink: var(--k-text-primary);
+  --color-secondary: var(--k-text-secondary);
+  --color-muted: var(--k-text-muted);
+  --color-on-inverse: var(--k-text-inverse);
+  --color-link: var(--k-text-link);
+  --color-danger: var(--k-text-danger);
+
+  --color-line: var(--k-border-subtle);
+  --color-line-strong: var(--k-border-strong);
+
+  --color-success-bg: var(--k-status-success-bg);
+  --color-success-fg: var(--k-status-success-fg);
+  --color-warning-bg: var(--k-status-warning-bg);
+  --color-warning-fg: var(--k-status-warning-fg);
+  --color-danger-bg: var(--k-status-danger-bg);
+  --color-danger-fg: var(--k-status-danger-fg);
+  --color-info-bg: var(--k-status-info-bg);
+  --color-info-fg: var(--k-status-info-fg);
+  --color-neutral-bg: var(--k-status-neutral-bg);
+  --color-neutral-fg: var(--k-status-neutral-fg);
+
+  --color-bubble-agent: var(--k-bubble-agent-bg);
+  --color-bubble-agent-fg: var(--k-bubble-agent-fg);
+  --color-bubble-guest: var(--k-bubble-guest-bg);
+  --color-bubble-guest-fg: var(--k-bubble-guest-fg);
+
+  /* Типографика (T-Sans / Neue Haas Unica W1G / JetBrains Mono) */
+  --font-sans: var(--k-font-sans);
+  --font-display: var(--k-font-display);
+  --font-mono: var(--k-font-mono);
+
+  --text-xs: var(--k-text-xs);
+  --text-sm: var(--k-text-sm);
+  --text-base: var(--k-text-md);
+  --text-lg: var(--k-text-lg);
+  --text-xl: var(--k-text-xl);
+  --text-2xl: var(--k-text-2xl);
+
+  /* Форма и тени */
+  --radius-sm: var(--k-radius-sm);
+  --radius-md: var(--k-radius-md);
+  --radius-lg: var(--k-radius-lg);
+  --radius-card: var(--k-radius-card);
+  --radius-pill: var(--k-radius-pill);
+
+  --shadow-card: var(--k-shadow-card);
+  --shadow-overlay: var(--k-shadow-overlay);
+  --shadow-modal: var(--k-shadow-modal);
+
+  /* Слои */
+  --z-chat: var(--k-z-chat);
+  --z-overlay: var(--k-z-overlay);
+  --z-toast: var(--k-z-toast);
+}
+
+@layer base {
+  html {
+    font-family: var(--k-font-sans);
+    background-color: var(--k-bg-canvas);
+    color: var(--k-text-primary);
+    -webkit-text-size-adjust: 100%;
+
+    /* Место под вертикальный скроллбар резервируем ВСЕГДА.
+       Иначе короткая страница (/orders) шире длинной (/): при навигации
+       контент прыгает на ширину скроллбара — это и есть layout shift.
+       overflow-y — фолбэк для браузеров без scrollbar-gutter. */
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+  }
+
+  /* Заголовки — фирменный T-Sans Т-Банка. */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--k-font-display);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--k-border-focus);
+    outline-offset: 2px;
+  }
+
+  /* Выделение задано глобально и только токенами: работает и в Shadow DOM. */
+  ::selection {
+    background-color: var(--k-selection-bg);
+    color: var(--k-selection-fg);
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: var(--k-bg-overlay);
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
