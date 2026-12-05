@@ -302,6 +302,11 @@ class Concierge:
         for key in ("delivery", "split_id", "chat_id", "subscription_id"):
             if order.get(key):
                 view[key] = order[key]
+        if order.get("receipts"):
+            view["receipts"] = [
+                {k: r[k] for k in ("id", "type", "status", "fiscal_document_number", "registered_at") if r.get(k)}
+                for r in order["receipts"]
+            ]
         return view
 
     def list_orders(
@@ -979,14 +984,87 @@ class Concierge:
             receipts = await self.gateway.get_receipts(merchant, payment_id=payment_id)
         except PaymentProviderError:
             receipts = []
-        self._touch(
-            order,
-            receipts=[{k: r.get(k) for k in ("id", "type", "status", "fiscal_document_number")} for r in receipts],
-        )
+        self._merge_receipts(order, receipts, announce=False)
+        self._watch_receipts(order)
         return f" Чек отправим на {target}." if target else ""
+
+    # ------------------------------------------------------------------ чеки
+
+    RECEIPT_WATCH = timedelta(minutes=30)
+    RECEIPT_EVERY = timedelta(seconds=20)
+    RECEIPT_FIELDS = ("id", "type", "status", "fiscal_document_number", "registered_at", "payment_id", "refund_id")
+
+    def _watch_receipts(self, order: dict) -> None:
+        """Чек в ЮKassa регистрируется не сразу: следим за статусом ещё 30 минут после операции."""
+        self._touch(order, receipts_watch_until=iso(now() + self.RECEIPT_WATCH))
+
+    def _merge_receipts(self, order: dict, fetched: list[dict], *, announce: bool = True) -> list[tuple[str, dict]]:
+        """Сливает свежие чеки в заказ. Возвращает переходы статуса: ("succeeded" | "canceled", чек)."""
+        known = {r["id"]: r for r in order.get("receipts") or []}
+        changes = []
+        for raw in fetched:
+            receipt = {k: raw.get(k) for k in self.RECEIPT_FIELDS if raw.get(k) is not None}
+            if not receipt.get("id"):
+                continue
+            before = known.get(receipt["id"], {}).get("status")
+            known[receipt["id"]] = receipt
+            if announce and receipt.get("status") in ("succeeded", "canceled") and before != receipt["status"]:
+                changes.append((receipt["status"], receipt))
+        self._touch(order, receipts=list(known.values()))
+        return changes
+
+    async def refresh_receipts(self) -> None:
+        moment = now()
+        for order in self.store.find("orders", "status IN ('paid', 'canceled', 'completed')"):
+            until = parse_dt(order.get("receipts_watch_until"))
+            checked = parse_dt(order.get("receipts_checked_at"))
+            if not until or until < moment or (checked and moment - checked < self.RECEIPT_EVERY):
+                continue
+            merchant = self.merchant(order["merchant_id"])
+            if not merchant.receipt.enabled:
+                continue
+            self._touch(order, receipts_checked_at=iso(moment))
+            fetched: list[dict] = []
+            refunds = self.store.find("refunds", "order_id = ?", (order["id"],))
+            payments = self.store.find("payments", "order_id = ? AND status = 'succeeded'", (order["id"],))
+            try:
+                for payment in payments:
+                    pid = payment.get("provider_payment_id") or payment["id"]
+                    fetched += await self.gateway.get_receipts(merchant, payment_id=pid)
+                for refund in refunds:
+                    fetched += await self.gateway.get_receipts(merchant, refund_id=refund["id"])
+            except PaymentProviderError as exc:
+                log.info("receipts for %s: %s", order["id"], exc)
+                continue
+            order = self.store.get("orders", order["id"])
+            changes = self._merge_receipts(order, fetched)
+            chat = self.store.get("chats", order.get("chat_id") or "")
+            for status, receipt in changes:
+                kind = "возврата" if receipt.get("type") == "refund" else "оплаты"
+                if status == "succeeded" and chat:
+                    number = receipt.get("fiscal_document_number")
+                    self.add_message(
+                        chat,
+                        "agent",
+                        f"Чек {kind} по заказу {order['number']} зарегистрирован"
+                        + (f", ФД № {number}." if number else "."),
+                    )
+                elif status == "canceled" and chat:
+                    self.escalate(chat, f"Чек {kind} по заказу {order['number']} не зарегистрирован", "agent")
+            receipts = order.get("receipts") or []
+            has_payment_receipt = any(r.get("type") == "payment" for r in receipts)
+            refunds_with_receipt = {r.get("refund_id") for r in receipts if r.get("refund_id")}
+            done = (
+                all(r.get("status") in ("succeeded", "canceled") for r in receipts)
+                and (has_payment_receipt or not payments)
+                and all(refund["id"] in refunds_with_receipt for refund in refunds)
+            )
+            if done:
+                self._touch(order, receipts_watch_until=None)
 
     async def poll_payments(self) -> None:
         await self.bill_due_subscriptions()
+        await self.refresh_receipts()
         await self.splits.tick()
         for payment in self.store.find("payments", "status IN ('pending', 'waiting_for_capture')"):
             try:
@@ -1119,6 +1197,8 @@ class Concierge:
         self.store.put("refunds", refund)
         refunded = to_decimal(order["refunded_amount"]) + to_decimal(info.amount)
         self._touch(order, refunded_amount=amount(refunded))
+        if merchant.receipt.enabled:
+            self._watch_receipts(order)
         return refund
 
     # --------------------------------------------------------------- абонементы
@@ -1427,6 +1507,28 @@ class Concierge:
         fresh = self.store.get("chats", chat["id"]) or chat
         fresh.setdefault("llm_history", []).append({"role": "user", "content": note})
         self.store.put("chats", fresh)
+
+    def spending(self, guest: dict, merchant_id: str) -> dict:
+        """Сколько гость потратил у продавца — только по его собственным заказам из нашей базы."""
+        orders = self.store.find("orders", "guest_id = ? AND merchant_id = ?", (guest["id"], merchant_id), "created_at")
+        rows, total = [], Decimal(0)
+        for order in orders:
+            net = to_decimal(order["paid_amount"]) - to_decimal(order["refunded_amount"])
+            if to_decimal(order["paid_amount"]) <= 0:
+                continue
+            total += net
+            rows.append(
+                {
+                    "number": order["number"],
+                    "title": order["title"],
+                    "paid": order["paid_amount"]["value"],
+                    "refunded": order["refunded_amount"]["value"],
+                    "net": f"{net:.2f}",
+                    "status": order["status"],
+                    "date": order["created_at"][:10],
+                }
+            )
+        return {"total": f"{total:.2f}", "orders": rows}
 
     def my_orders_brief(self, guest: dict, merchant_id: str) -> list[dict]:
         orders = self.store.find(

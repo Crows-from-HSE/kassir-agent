@@ -2058,6 +2058,11 @@ components:
         subscription_id:
           type: string
           description: Если заказ — первый платёж или продление абонемента.
+        receipts:
+          type: array
+          description: Чеки по 54-ФЗ из ЮKassa — оплаты и возвратов. Статус дозапрашивается после операции.
+          items:
+            $ref: "#/components/schemas/Receipt"
         chat_id:
           type: string
           description: Чат, в котором оформлен заказ.
@@ -2650,6 +2655,26 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Subscription"
+
+    Receipt:
+      type: object
+      required: [id, type, status]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [payment, refund]
+          description: "`payment` — чек прихода, `refund` — чек возврата прихода."
+        status:
+          type: string
+          enum: [pending, succeeded, canceled]
+        fiscal_document_number:
+          type: string
+          description: Номер фискального документа, когда чек зарегистрирован.
+        registered_at:
+          type: string
+          format: date-time
 
     Error:
       type: object
