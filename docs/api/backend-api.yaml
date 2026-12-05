@@ -417,7 +417,7 @@ paths:
                         chat_id: cht_4Nm8Rt
                         role: agent
                         created_at: "2026-12-05T17:02:16+03:00"
-                        text: К 20:00 успеем. Есть готовый сет на двоих или можно собрать из меню. К сету часто берут вино.
+                        text: К 20:00 успеем. Есть готовый сет на двоих или можно собрать из меню. К сету часто берут фруктовую тарелку.
                         blocks:
                           - type: products
                             products:
@@ -427,14 +427,14 @@ paths:
                                 image_url: https://demo.example.com/static/park-hotel/dinner-for-two.jpg
                                 price: { value: "3200.00", currency: RUB }
                                 option_id: opt_p1
-                              - product_id: wine-bottle
-                                title: Вино красное сухое
+                              - product_id: fruit-plate
+                                title: Фруктовая тарелка
                                 subtitle: 0,75 л
                                 price: { value: "1800.00", currency: RUB }
                                 option_id: opt_p2
                           - type: options
                             options:
-                              - { id: opt_p3, label: Сет и вино }
+                              - { id: opt_p3, label: Сет и фрукты }
                               - { id: opt_p4, label: Собрать из меню }
                     has_more: false
                 confirmation:
@@ -445,7 +445,7 @@ paths:
                         chat_id: cht_4Nm8Rt
                         role: guest
                         created_at: "2026-12-05T17:03:02+03:00"
-                        text: Сет и вино, номер 214
+                        text: Сет и фрукты, номер 214
                         blocks: []
                       - id: msg_104
                         chat_id: cht_4Nm8Rt
@@ -466,9 +466,9 @@ paths:
                                   quantity: 1
                                   unit_price: { value: "3200.00", currency: RUB }
                                   amount: { value: "3200.00", currency: RUB }
-                                - product_id: wine-bottle
-                                  variant_id: wine-red
-                                  title: Вино красное сухое, 0,75 л
+                                - product_id: fruit-plate
+                                  variant_id: fruit-large
+                                  title: Фруктовая тарелка, большая
                                   quantity: 1
                                   unit_price: { value: "1800.00", currency: RUB }
                                   amount: { value: "1800.00", currency: RUB }
@@ -2093,9 +2093,9 @@ components:
             quantity: 1
             unit_price: { value: "3200.00", currency: RUB }
             amount: { value: "3200.00", currency: RUB }
-          - product_id: wine-bottle
-            variant_id: wine-red
-            title: Вино красное сухое, 0,75 л
+          - product_id: fruit-plate
+            variant_id: fruit-large
+            title: Фруктовая тарелка, большая
             quantity: 1
             unit_price: { value: "1800.00", currency: RUB }
             amount: { value: "1800.00", currency: RUB }
