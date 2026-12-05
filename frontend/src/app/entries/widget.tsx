@@ -42,7 +42,8 @@ if (!merchantId) {
         merchantId={merchantId}
         pageUrl={window.location.href}
         pollEnabled={open}
-        className="h-full rounded-none border-0 sm:rounded-card sm:border"
+        height="full"
+        className="rounded-none border-0 sm:rounded-card sm:border"
       />
     ),
   });

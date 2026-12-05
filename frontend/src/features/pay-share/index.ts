@@ -1,1 +1,6 @@
-export { payShare, usePayShareMutation, type PayShareInput } from "./api/pay-share";
+export {
+  payShare,
+  sharePaymentScope,
+  usePayShareMutation,
+  type PayShareInput,
+} from "./api/pay-share";

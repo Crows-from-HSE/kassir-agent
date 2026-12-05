@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { splitKeys } from "@/entities/split";
 import { useApi, type ApiClient } from "@/shared/api";
-import { newIdempotenceKey } from "@/shared/lib";
+import { idempotenceKeys, paymentScope } from "@/shared/lib";
 
 export interface PayShareInput {
   readonly publicToken: string;
@@ -14,16 +14,25 @@ export interface PayShareInput {
   readonly idempotenceKey?: string;
 }
 
+/** Ключ операции: у каждой пары «сбор + доля» своя попытка, переживающая F5. */
+export function sharePaymentScope(publicToken: string, shareId: string): string {
+  return paymentScope("share-payment", publicToken, shareId);
+}
+
 /**
- * Оплата своей доли. Ключ идемпотентности создаётся на клик:
- * повторная отправка того же ключа не создаст второй платёж.
+ * Оплата своей доли. Ключ идемпотентности выдаётся из `sessionStorage`:
+ * повторная отправка того же ключа не создаст второй платёж, а перезагрузка
+ * после сетевого таймаута не приведёт к двойному списанию.
  */
 export function payShare(api: ApiClient, input: PayShareInput) {
+  const scope = sharePaymentScope(input.publicToken, input.shareId);
+  const idempotenceKey = input.idempotenceKey ?? idempotenceKeys.issue(scope);
+
   return api.request((client) =>
     client.POST("/public/splits/{public_token}/shares/{share_id}/payment", {
       params: {
         path: { public_token: input.publicToken, share_id: input.shareId },
-        header: { "Idempotence-Key": input.idempotenceKey ?? newIdempotenceKey() },
+        header: { "Idempotence-Key": idempotenceKey },
       },
       body: {
         ...(input.payerName ? { payer_name: input.payerName } : {}),

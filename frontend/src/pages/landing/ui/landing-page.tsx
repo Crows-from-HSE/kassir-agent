@@ -143,7 +143,8 @@ export function LandingPage() {
           <AgentChat
             merchantId={selectedMerchantId}
             pageUrl={typeof window === "undefined" ? undefined : window.location.href}
-            className="h-[31rem] shadow-card"
+            height="landing"
+            className="shadow-card"
             onOpenOrder={() => navigate(routes.orders)}
           />
         </div>
@@ -239,7 +240,8 @@ export function LandingPage() {
               merchantId={selectedMerchantId}
               pageUrl={typeof window === "undefined" ? undefined : window.location.href}
               pollEnabled={open}
-              className="h-full rounded-none border-0 sm:rounded-card sm:border"
+              height="full"
+              className="rounded-none border-0 sm:rounded-card sm:border"
               onOpenOrder={() => navigate(routes.orders)}
             />
           )}

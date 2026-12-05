@@ -1,11 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApi } from "@/shared/api";
 import { lastMessageId, mergeMessages } from "../model/blocks";
 import type { ChatWithMessages, Message } from "../model/types";
 import { chatKeys } from "./query-keys";
 
 const POLL_INTERVAL_MS = 2500;
+const MESSAGES_PAGE_SIZE = 50;
+/** Защита от бесконечной пагинации, если бэкенд всегда отдаёт `has_more: true`. */
+const MESSAGES_MAX_PAGES = 20;
+
+/**
+ * Поколение истории на чат. `reset` его увеличивает: ответ опроса,
+ * отправленный до сброса, уже не имеет права вернуть удалённые сообщения
+ * в кеш (гонка «сброс vs polling», §2.2 CORNER_CASES).
+ */
+const messageGenerations = new Map<string, number>();
+
+const readGeneration = (chatId: string): number => messageGenerations.get(chatId) ?? 0;
+
+const bumpGeneration = (chatId: string): void => {
+  messageGenerations.set(chatId, readGeneration(chatId) + 1);
+};
 
 /**
  * Мои чаты. `merchantId` необязателен: без него возвращаются чаты со всеми
@@ -96,7 +112,7 @@ export function useOpenChatMutation() {
     onSuccess: (data) => {
       queryClient.setQueryData(chatKeys.open(data.chat.merchant.id), data);
       queryClient.setQueryData(chatKeys.detail(data.chat.id), data.chat);
-      queryClient.setQueryData<Message[]>(chatKeys.messages(data.chat.id), data.messages);
+      queryClient.setQueryData<Message[]>(chatKeys.messages(data.chat.id), data.messages ?? []);
     },
   });
 }
@@ -110,20 +126,35 @@ export function useEnsureChat(merchantId: string, pageUrl?: string) {
   const cached = queryClient.getQueryData<ChatWithMessages>(chatKeys.open(merchantId));
   const openChat = useOpenChatMutation();
   const { mutate, isPending, isError, error, reset } = openChat;
+  // StrictMode прогоняет эффект дважды: без идемпотентного ключа это второй
+  // `POST /chats` и «сирота» на бэкенде (§2.4).
+  const requestedFor = useRef<string | null>(null);
 
   useEffect(() => {
     if (!merchantId || cached) return;
+    if (requestedFor.current === merchantId) return;
+    requestedFor.current = merchantId;
     reset();
-    mutate({ merchantId, pageUrl });
+    mutate(
+      { merchantId, pageUrl },
+      {
+        onError: () => {
+          requestedFor.current = null;
+        },
+      },
+    );
   }, [merchantId, pageUrl, cached, mutate, reset]);
 
+  // Мутация переживает смену продавца: чужой ответ нельзя показывать (§2.5).
+  const openedChat = openChat.data?.chat?.merchant?.id === merchantId ? openChat.data : undefined;
+
   return {
-    chat: cached?.chat ?? openChat.data?.chat ?? null,
+    chat: cached?.chat ?? openedChat?.chat ?? null,
     isLoading: !cached && isPending,
     isError,
     error,
     retry: () => {
-      if (!merchantId) return;
+      if (!merchantId || isPending) return;
       mutate({ merchantId, pageUrl });
     },
   };
@@ -144,17 +175,41 @@ export function useChatMessagesQuery(chatId: string | null, enabled = true) {
     refetchInterval: enabled && isVisible ? POLL_INTERVAL_MS : false,
     queryFn: async () => {
       if (!chatId) return [] as Message[];
-      const current = queryClient.getQueryData<Message[]>(chatKeys.messages(chatId)) ?? [];
-      const after = lastMessageId(current);
-      const response = await api.request((client) =>
-        client.GET("/chats/{chat_id}/messages", {
-          params: {
-            path: { chat_id: chatId },
-            query: after ? { after, limit: 50 } : { limit: 50 },
-          },
-        }),
+      const key = chatKeys.messages(chatId);
+      const startedAtGeneration = readGeneration(chatId);
+
+      // `has_more` нельзя игнорировать: иначе «середина» истории теряется
+      // навсегда, как только между тиками пришло больше `limit` сообщений.
+      const batch: Message[] = [];
+      let after = lastMessageId(queryClient.getQueryData<Message[]>(key) ?? []);
+      for (let page = 0; page < MESSAGES_MAX_PAGES; page += 1) {
+        // Курсор страницы зависит от предыдущей: параллельно нельзя.
+        // eslint-disable-next-line no-await-in-loop
+        const response = await api.request((client) =>
+          client.GET("/chats/{chat_id}/messages", {
+            params: {
+              path: { chat_id: chatId },
+              query: after ? { after, limit: MESSAGES_PAGE_SIZE } : { limit: MESSAGES_PAGE_SIZE },
+            },
+          }),
+        );
+        batch.push(...(response.messages ?? []));
+        const cursor = lastMessageId(response.messages ?? []);
+        if (!response.has_more || !cursor) break;
+        after = cursor;
+      }
+
+      // Пока шёл запрос, чат сбросили: ответ описывает уже удалённую историю.
+      if (readGeneration(chatId) !== startedAtGeneration) {
+        return queryClient.getQueryData<Message[]>(key) ?? [];
+      }
+
+      // Единственный источник правды — кеш. Возвращаем не «снимок до сети»,
+      // иначе ответ опроса затрёт сообщения, дописанные мутациями (§2.1).
+      return (
+        queryClient.setQueryData<Message[]>(key, (prev) => mergeMessages(prev ?? [], batch)) ??
+        batch
       );
-      return after ? mergeMessages(current, response.messages) : response.messages;
     },
   });
 }
@@ -172,9 +227,14 @@ export function useResetChatMutation(chatId: string | null) {
         }),
       );
     },
+    onMutate: async () => {
+      if (!chatId) return;
+      // Новое поколение: ответ текущего тика уже неактуален.
+      bumpGeneration(chatId);
+    },
     onSuccess: (data) => {
       if (!chatId) return;
-      queryClient.setQueryData<Message[]>(chatKeys.messages(chatId), data.messages);
+      queryClient.setQueryData<Message[]>(chatKeys.messages(chatId), data.messages ?? []);
     },
   });
 }

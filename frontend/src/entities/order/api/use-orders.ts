@@ -43,16 +43,24 @@ export function useOrderQuery(orderId: string | null) {
   });
 }
 
+export interface CancelOrderInput {
+  readonly orderId: string;
+  readonly reason?: string;
+  /** Ключ можно передать извне: повтор после таймаута не создаст вторую карточку. */
+  readonly idempotenceKey?: string;
+}
+
 export function useCancelOrderMutation() {
   const api = useApi();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (input: { orderId: string; reason?: string }) =>
+    mutationFn: (input: CancelOrderInput) =>
       api.request((client) =>
         client.POST("/orders/{order_id}/cancel", {
           params: { path: { order_id: input.orderId } },
           body: input.reason ? { reason: input.reason } : {},
+          ...(input.idempotenceKey ? { headers: { "Idempotence-Key": input.idempotenceKey } } : {}),
         }),
       ),
     onSuccess: (_data, variables) => {
@@ -62,19 +70,25 @@ export function useCancelOrderMutation() {
   });
 }
 
+export interface RenewPaymentLinkInput {
+  readonly orderId: string;
+  readonly idempotenceKey?: string;
+}
+
 export function useRenewPaymentLinkMutation() {
   const api = useApi();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (orderId: string) =>
+    mutationFn: (input: RenewPaymentLinkInput) =>
       api.request((client) =>
         client.POST("/orders/{order_id}/payment-link", {
-          params: { path: { order_id: orderId } },
+          params: { path: { order_id: input.orderId } },
+          ...(input.idempotenceKey ? { headers: { "Idempotence-Key": input.idempotenceKey } } : {}),
         }),
       ),
-    onSuccess: (_data, orderId) => {
-      void queryClient.invalidateQueries({ queryKey: orderKeys.detail(orderId) });
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: orderKeys.detail(variables.orderId) });
       void queryClient.invalidateQueries({ queryKey: orderKeys.lists() });
     },
   });

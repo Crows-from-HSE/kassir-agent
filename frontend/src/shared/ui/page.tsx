@@ -30,8 +30,8 @@ export function PageHeader({ title, subtitle, actions }: PageHeaderProps) {
   return (
     <header className="mb-6 flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-xl leading-tight font-semibold text-ink">{title}</h1>
-        {subtitle ? <p className="mt-1 text-sm text-secondary">{subtitle}</p> : null}
+        <h1 className="text-xl leading-tight font-semibold break-words text-ink">{title}</h1>
+        {subtitle ? <p className="mt-1 text-sm break-words text-secondary">{subtitle}</p> : null}
       </div>
       {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
     </header>

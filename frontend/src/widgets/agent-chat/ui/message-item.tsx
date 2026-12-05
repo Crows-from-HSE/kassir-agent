@@ -1,4 +1,4 @@
-import { assertNever, type Message, type MessageBlock } from "@/entities/chat";
+import type { Message, MessageBlock } from "@/entities/chat";
 import { cn, formatTime } from "@/shared/lib";
 import { StatusBadge } from "@/shared/ui";
 import { renderInlineMarkdown } from "../lib/format-inline";
@@ -14,7 +14,18 @@ export interface MessageItemProps {
   readonly onOpenOrder?: (orderId: string) => void;
 }
 
-function blockKey(block: MessageBlock): string {
+/**
+ * Ключ блока. Неизвестный тип не бросает исключение, а получает
+ * предсказуемый `unknown-<index>`: новый блок от бэкенда не должен
+ * ронять всю ленту (§4.1).
+ * `block: never` в сигнатуре сохраняет проверку полноты switch на компиляции.
+ */
+function unknownBlockKey(block: never, index: number): string {
+  const type = (block as { readonly type?: unknown }).type;
+  return `unknown-${typeof type === "string" ? type : "block"}-${index}`;
+}
+
+function blockKey(block: MessageBlock, index: number): string {
   switch (block.type) {
     case "options":
       return block.options.map((opt) => opt.id).join(",");
@@ -31,7 +42,7 @@ function blockKey(block: MessageBlock): string {
     case "split":
       return block.split.id;
     default:
-      return assertNever(block);
+      return unknownBlockKey(block, index);
   }
 }
 
@@ -46,6 +57,8 @@ export function MessageItem({
 }: MessageItemProps) {
   const isGuest = message.role === "guest";
   const isStaff = message.author === "staff";
+  // Отсутствие `blocks` в частичном ответе не должно ронять рендер (§4.2).
+  const blocks = message.blocks ?? [];
 
   return (
     <article
@@ -70,11 +83,11 @@ export function MessageItem({
         </div>
       ) : null}
 
-      {message.blocks.length > 0 ? (
-        <div className="w-full space-y-2">
-          {message.blocks.map((block) => (
+      {blocks.length > 0 ? (
+        <div className="w-full min-w-0 space-y-2">
+          {blocks.map((block, index) => (
             <BlockRenderer
-              key={`${message.id}-${block.type}-${blockKey(block)}`}
+              key={`${message.id}-${block.type}-${blockKey(block, index)}`}
               block={block}
               timeZone={timeZone}
               disabled={busy}

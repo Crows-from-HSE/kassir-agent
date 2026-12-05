@@ -1,1 +1,5 @@
-export { cancelSubscription, useCancelSubscriptionMutation } from "./api/cancel-subscription";
+export {
+  cancelSubscription,
+  useCancelSubscriptionMutation,
+  type CancelSubscriptionInput,
+} from "./api/cancel-subscription";

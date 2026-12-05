@@ -1,1 +1,1 @@
-export { AgentChat, type AgentChatProps } from "./ui/agent-chat";
+export { AgentChat, type AgentChatHeight, type AgentChatProps } from "./ui/agent-chat";

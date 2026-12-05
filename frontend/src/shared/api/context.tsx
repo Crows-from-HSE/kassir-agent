@@ -5,7 +5,8 @@ const ApiContext = createContext<ApiClient | null>(null);
 
 export interface ApiProviderProps {
   client: ApiClient;
-  children: ReactNode;
+  /** Необязателен: в .ts-тестах провайдер собирают через `createElement`. */
+  children?: ReactNode;
 }
 
 /** Один клиент API на дерево: и сайт, и виджет собирают его в своей точке входа. */

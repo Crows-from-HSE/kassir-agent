@@ -112,6 +112,24 @@ const ORDER: OrderSummary = {
   created_at: NOW,
 };
 
+const CANCELABLE_ORDER: OrderSummary = {
+  ...ORDER,
+  id: "ord_cancel",
+  number: "PH-202",
+  status: "awaiting_payment",
+  title: "Спа-ритуал 6 декабря",
+};
+
+const CANCEL_CONFIRMATION: Confirmation = {
+  id: "cnf_cancel",
+  status: "pending",
+  action: "cancel_order",
+  title: "Отменить спа-ритуал и вернуть 3 200 ₽",
+  merchant: { id: "park-hotel", name: "Парк-отель" },
+  total: rub("3200.00"),
+  expires_at: SOON,
+};
+
 const SUBSCRIPTION: Subscription = {
   id: "sub_1",
   merchant: { id: "park-hotel", name: "Парк-отель" },
@@ -449,10 +467,85 @@ describe("E2E 2: сбор вскладчину /s/:publicToken", () => {
     fireEvent.click(screen.getByRole("button", { name: /Оплатить/ }));
 
     expect(await screen.findByText("Оплачивается")).toBeTruthy();
+    // Ссылка-фолбэк остаётся кликабельной даже когда доля стала `pending`
+    // и форма оплаты исчезла: иначе после блокировки попапа платить нечем.
+    const payLink = screen.getByRole("link", { name: "Перейти к оплате" });
+    expect(payLink.getAttribute("href")).toBe(PAYMENT_LINK.payment_url);
     expect(idempotenceKey === null).toBe(false);
     expect(payerBody).toEqual({ payer_name: "Олег", payer_email: "oleg@example.com" });
     expect(pluralGet(backend, "/public/splits/tok_abc")).toBeGreaterThanOrEqual(2);
     expect(postCalls(backend, "/public/splits/tok_abc/shares/shr_1/payment")).toBe(1);
+  });
+
+  test("corner: два сабмита в одном тике — один POST и один Idempotence-Key", async () => {
+    const keys: (string | null)[] = [];
+
+    const backend = createBackend(({ method, path, headers }) => {
+      if (method === "GET" && path === "/public/splits/tok_double") return json(PUBLIC_SPLIT);
+      if (method === "POST" && path === "/public/splits/tok_double/shares/shr_1/payment") {
+        keys.push(headers.get("Idempotence-Key"));
+        return json(PAYMENT_LINK, 201);
+      }
+      return notFound();
+    });
+
+    renderApp(<SplitPage />, {
+      fetch: backend.fetch,
+      route: "/s/tok_double",
+      path: "/s/:publicToken",
+    });
+
+    expect(await screen.findByText("Беседка на 6 человек")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Ваше имя/), { target: { value: "Олег" } });
+
+    const form = screen.getByRole("button", { name: /Оплатить/ }).closest("form");
+    expect(form).toBeTruthy();
+
+    // Enter + клик в одном тике: `isPending` ещё false, спасает только ref-гвард.
+    fireEvent.submit(form as HTMLFormElement);
+    fireEvent.submit(form as HTMLFormElement);
+
+    await waitFor(() =>
+      expect(postCalls(backend, "/public/splits/tok_double/shares/shr_1/payment")).toBe(1),
+    );
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toBeTruthy();
+  });
+
+  test("corner: протухшая ссылка сбрасывает Idempotence-Key для новой попытки", async () => {
+    const keys: (string | null)[] = [];
+    let attempts = 0;
+
+    const backend = createBackend(({ method, path, headers }) => {
+      if (method === "GET" && path === "/public/splits/tok_stale") return json(PUBLIC_SPLIT);
+      if (method === "POST" && path === "/public/splits/tok_stale/shares/shr_1/payment") {
+        attempts += 1;
+        keys.push(headers.get("Idempotence-Key"));
+        if (attempts === 1) {
+          return json({ code: "checkout_expired", message: "Ссылка оплаты истекла" }, 410);
+        }
+        return json(PAYMENT_LINK, 201);
+      }
+      return notFound();
+    });
+
+    renderApp(<SplitPage />, {
+      fetch: backend.fetch,
+      route: "/s/tok_stale",
+      path: "/s/:publicToken",
+    });
+
+    expect(await screen.findByText("Беседка на 6 человек")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Ваше имя/), { target: { value: "Олег" } });
+    fireEvent.click(screen.getByRole("button", { name: /Оплатить/ }));
+
+    expect(await screen.findByText("Ссылка оплаты истекла")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Оплатить/ }));
+
+    await waitFor(() => expect(keys).toHaveLength(2));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBeTruthy();
+    expect(keys[1]).not.toBe(keys[0]);
   });
 
   test("corner: невалидный email блокирует оплату доли", async () => {
@@ -525,10 +618,125 @@ describe("E2E 3: абонементы в OrdersBoard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Отключить" }));
 
+    // Явное подтверждение: одиночный клик не отключает абонемент.
+    expect(postCalls(backend, "/subscriptions/sub_1/cancel")).toBe(0);
+    expect(await screen.findByText(/Отключить абонемент/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить отключение" }));
+
     await waitFor(() => expect(screen.getByText("Отключён")).toBeTruthy());
     expect(screen.queryByRole("button", { name: "Отключить" })).toBeNull();
     expect(postCalls(backend, "/subscriptions/sub_1/cancel")).toBe(1);
     expect(listVersion).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("E2E 4: отмена заказа — два шага без авто-approve", () => {
+  test("первый клик создаёт карточку, approve уходит только после подтверждения", async () => {
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/orders") return json({ items: [CANCELABLE_ORDER] });
+      if (method === "GET" && path === "/subscriptions") return json({ items: [] });
+
+      if (method === "POST" && path === "/orders/ord_cancel/cancel") {
+        return json(CANCEL_CONFIRMATION, 201);
+      }
+
+      if (method === "POST" && path === "/confirmations/cnf_cancel") {
+        return json({
+          confirmation: { ...CANCEL_CONFIRMATION, status: "approved" },
+          messages: [],
+        });
+      }
+
+      return notFound();
+    });
+
+    renderBoard(backend.fetch);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+
+    expect(await screen.findByText(/Подтвердить отмену заказа PH-202/)).toBeTruthy();
+    expect(postCalls(backend, "/orders/ord_cancel/cancel")).toBe(1);
+    // Опасный авто-approve убран: возврат ещё не инициирован.
+    expect(postCalls(backend, "/confirmations/cnf_cancel")).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Подтвердить отмену" }));
+
+    expect(await screen.findByText(/Отмена заказа PH-202 подтверждена/)).toBeTruthy();
+    expect(postCalls(backend, "/confirmations/cnf_cancel")).toBe(1);
+    const decision = backend.calls.find(
+      (call) => call.method === "POST" && call.path === "/confirmations/cnf_cancel",
+    );
+    expect(decision?.body).toEqual({ decision: "approve" });
+  });
+
+  test("«Оставить» отклоняет отмену и не инициирует возврат", async () => {
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/orders") return json({ items: [CANCELABLE_ORDER] });
+      if (method === "GET" && path === "/subscriptions") return json({ items: [] });
+      if (method === "POST" && path === "/orders/ord_cancel/cancel") {
+        return json(CANCEL_CONFIRMATION, 201);
+      }
+      if (method === "POST" && path === "/confirmations/cnf_cancel") {
+        return json({
+          confirmation: { ...CANCEL_CONFIRMATION, status: "rejected" },
+          messages: [],
+        });
+      }
+      return notFound();
+    });
+
+    renderBoard(backend.fetch);
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    expect(await screen.findByText(/Подтвердить отмену заказа PH-202/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Оставить" }));
+
+    expect(await screen.findByText("Заказ остаётся в силе — отмена отклонена.")).toBeTruthy();
+    const decision = backend.calls.find(
+      (call) => call.method === "POST" && call.path === "/confirmations/cnf_cancel",
+    );
+    expect(decision?.body).toEqual({ decision: "reject" });
+  });
+});
+
+describe("E2E 5: ссылки на оплату и попап-блокировщик", () => {
+  test("если вкладка заблокирована, «Перейти к оплате» — настоящая ссылка", async () => {
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/orders") return json({ items: [CANCELABLE_ORDER] });
+      if (method === "GET" && path === "/subscriptions") return json({ items: [] });
+      if (method === "POST" && path === "/orders/ord_cancel/payment-link") {
+        return json(PAYMENT_LINK, 201);
+      }
+      return notFound();
+    });
+
+    renderBoard(backend.fetch);
+
+    // `window.open` в тестах возвращает null — как настоящий попап-блокировщик.
+    fireEvent.click(await screen.findByRole("button", { name: "Оплатить" }));
+
+    expect(await screen.findByText(/Браузер заблокировал новую вкладку/)).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Перейти к оплате" });
+    expect(link.getAttribute("href")).toBe(PAYMENT_LINK.payment_url);
+    expect(link.getAttribute("target")).toBe("_blank");
+  });
+
+  test("небезопасную ссылку из API не рендерим вовсе", async () => {
+    const backend = createBackend(({ method, path }) => {
+      if (method === "GET" && path === "/orders") return json({ items: [CANCELABLE_ORDER] });
+      if (method === "GET" && path === "/subscriptions") return json({ items: [] });
+      if (method === "POST" && path === "/orders/ord_cancel/payment-link") {
+        return json({ ...PAYMENT_LINK, payment_url: "javascript:alert(1)" }, 201);
+      }
+      return notFound();
+    });
+
+    renderBoard(backend.fetch);
+    fireEvent.click(await screen.findByRole("button", { name: "Оплатить" }));
+
+    expect(await screen.findByText(/небезопасную ссылку на оплату/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Перейти к оплате" })).toBeNull();
   });
 });
 

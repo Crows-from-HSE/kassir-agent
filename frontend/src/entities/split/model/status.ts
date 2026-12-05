@@ -1,7 +1,12 @@
 import type { StatusTone } from "@/shared/ui";
 import type { PublicShare, PublicSplit, ShareStatus, SplitStatus } from "./types";
 
-export const SPLIT_STATUS_META: Record<SplitStatus, { label: string; tone: StatusTone }> = {
+export interface SplitStatusMeta {
+  label: string;
+  tone: StatusTone;
+}
+
+export const SPLIT_STATUS_META: Record<SplitStatus, SplitStatusMeta> = {
   awaiting_confirmation: { label: "Ждёт подтверждения", tone: "warning" },
   collecting: { label: "Идёт сбор", tone: "info" },
   completed: { label: "Собрано", tone: "success" },
@@ -10,7 +15,7 @@ export const SPLIT_STATUS_META: Record<SplitStatus, { label: string; tone: Statu
   canceled: { label: "Отменён", tone: "danger" },
 };
 
-export const SHARE_STATUS_META: Record<ShareStatus, { label: string; tone: StatusTone }> = {
+export const SHARE_STATUS_META: Record<ShareStatus, SplitStatusMeta> = {
   free: { label: "Свободна", tone: "warning" },
   pending: { label: "Оплачивается", tone: "info" },
   paid: { label: "Оплачена", tone: "success" },
@@ -19,8 +24,28 @@ export const SHARE_STATUS_META: Record<ShareStatus, { label: string; tone: Statu
   canceled: { label: "Отменена", tone: "neutral" },
 };
 
-export const isSharePayable = (share: PublicShare): boolean =>
-  share.status === "free" || share.status === "pending";
+const UNKNOWN_SPLIT_STATUS: SplitStatusMeta = { label: "Неизвестный статус", tone: "neutral" };
+
+/** Безопасный lookup статуса сбора: новый enum не роняет публичную страницу. */
+export function getSplitStatusMeta(status: string | null | undefined): SplitStatusMeta {
+  if (!status) return UNKNOWN_SPLIT_STATUS;
+  return SPLIT_STATUS_META[status as SplitStatus] ?? { label: status, tone: "neutral" };
+}
+
+/** Безопасный lookup статуса доли. */
+export function getShareStatusMeta(status: string | null | undefined): SplitStatusMeta {
+  if (!status) return UNKNOWN_SPLIT_STATUS;
+  return SHARE_STATUS_META[status as ShareStatus] ?? { label: status, tone: "neutral" };
+}
+
+export const isSharePayable = (share: PublicShare): boolean => share.status === "free";
+
+/**
+ * Финальные статусы сбора: опрос пора остановить.
+ * `expired` раньше опрашивался вечно каждые 3 секунды (§3.5).
+ */
+export const isSplitSettled = (status: SplitStatus): boolean =>
+  status === "completed" || status === "canceled" || status === "expired";
 
 export interface SplitProgress {
   paid: number;

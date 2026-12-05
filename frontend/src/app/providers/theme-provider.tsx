@@ -1,7 +1,21 @@
 import type { ReactNode } from "react";
-import { applyBrandTheme, BRAND_TOKEN, ON_BRAND_TOKEN } from "@/entities/merchant";
+import {
+  applyBrandTheme,
+  BRAND_HOVER_TOKEN,
+  BRAND_SOFT_TOKEN,
+  BRAND_TOKEN,
+  BRAND_TOKENS,
+  ON_BRAND_TOKEN,
+} from "@/entities/merchant";
 
-export { applyBrandTheme, BRAND_TOKEN, ON_BRAND_TOKEN };
+export {
+  applyBrandTheme,
+  BRAND_HOVER_TOKEN,
+  BRAND_SOFT_TOKEN,
+  BRAND_TOKEN,
+  BRAND_TOKENS,
+  ON_BRAND_TOKEN,
+};
 
 export interface ThemeProviderProps {
   /** Носитель темы: document.documentElement для сайта, host виджета для Shadow DOM. */
