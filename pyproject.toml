@@ -13,6 +13,8 @@ dependencies = [
     "pydantic-settings>=2.4",
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
+    # Часовые пояса для ZoneInfo на Windows (на Linux и macOS берутся из системы).
+    "tzdata>=2024.1",
 ]
 
 [project.scripts]
